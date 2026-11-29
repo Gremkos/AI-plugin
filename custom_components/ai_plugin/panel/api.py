@@ -1,7 +1,7 @@
 """Admin-only websocket commands behind the AI Studio sidebar page.
 
 Combines AI Plugin controls (settings, live feed, voice ID, MCP, memory) with
-the optional server-side proxy to any AI Core backend (such as Alice Core).
+the optional server-side proxy to any AI Core backend.
 """
 
 from __future__ import annotations
@@ -48,10 +48,10 @@ from ..const import (
     CONF_MCP_SERVERS,
     CONF_MODEL,
     CONF_OFFLINE_FALLBACK,
+    CONF_PANEL_THEME,
     CONF_RESPONSE_TIMEOUT,
     CONF_SEARXNG_URL,
     CONF_SHOW_PANEL,
-    CONF_PANEL_THEME,
     CONF_TEMPERATURE,
     CONF_TIMER_ANNOUNCE_CHIME,
     CONF_TOP_P,
@@ -70,10 +70,8 @@ from ..const import (
     DEFAULT_BASE_URL,
     DEFAULT_EPHEMERAL_PREFIXES,
     DEFAULT_OFFLINE_FALLBACK,
-    DEFAULT_SHOW_PANEL,
     DEFAULT_PANEL_THEME,
-    PANEL_THEME_HA,
-    PANEL_THEME_STUDIO,
+    DEFAULT_SHOW_PANEL,
     DEFAULT_VOICE_ID_ENABLED,
     DEFAULT_VOICE_ID_VOICE_ENROLL,
     DEFAULT_WEB_SEARCH_BACKEND,
@@ -82,6 +80,8 @@ from ..const import (
     ERROR_MODEL_NO_TOOLS,
     ERROR_MODEL_REQUIRED,
     FEATURE_TOOLS,
+    PANEL_THEME_HA,
+    PANEL_THEME_STUDIO,
 )
 from .ai_core import (
     AICoreError,
@@ -112,28 +112,55 @@ _health_history: dict[str, list[dict[str, Any]]] = {}
 
 _ENTRY = {vol.Optional("entry_id"): str}
 
-_AI_CORE_LABELS_DE = {
-    CONF_AI_CORE_ENABLED: "AI Core Verbindung aktivieren",
-    CONF_AI_CORE_URL: "AI Core Server-URL",
-    CONF_AI_CORE_API_PREFIX: "Admin-API Endpunkt-Präfix",
-    CONF_AI_CORE_API_KEY: "Admin-API-Key (Write-Only)",
-    CONF_AI_CORE_WOL_MAC: "Wake-on-LAN MAC-Adresse (optional)",
-    CONF_SHOW_PANEL: "AI Studio in der Seitenleiste anzeigen",
-    CONF_PANEL_THEME: "Design",
+_AI_CORE_LABELS: dict[str, dict[str, str]] = {
+    "de": {
+        CONF_AI_CORE_ENABLED: "AI Core Verbindung aktivieren",
+        CONF_AI_CORE_URL: "AI Core Server-URL",
+        CONF_AI_CORE_API_PREFIX: "Admin-API Endpunkt-Präfix",
+        CONF_AI_CORE_API_KEY: "Admin-API-Key (Write-Only)",
+        CONF_AI_CORE_WOL_MAC: "Wake-on-LAN MAC-Adresse (optional)",
+        CONF_SHOW_PANEL: "AI Studio in der Seitenleiste anzeigen",
+        CONF_PANEL_THEME: "Design",
+    },
+    "en": {
+        CONF_AI_CORE_ENABLED: "Enable AI Core connection",
+        CONF_AI_CORE_URL: "AI Core Server URL",
+        CONF_AI_CORE_API_PREFIX: "Admin API endpoint prefix",
+        CONF_AI_CORE_API_KEY: "Admin API Key (write-only)",
+        CONF_AI_CORE_WOL_MAC: "Wake-on-LAN MAC address (optional)",
+        CONF_SHOW_PANEL: "Show AI Studio in sidebar",
+        CONF_PANEL_THEME: "Theme",
+    },
 }
 
-_AI_CORE_HELPS_DE = {
-    CONF_AI_CORE_ENABLED: "Bindet deinen externen AI-Core-Server (z. B. Alice Core) serverseitig in AI Studio ein.",
-    CONF_AI_CORE_URL: "Basis-URL deines AI-Core-Servers im LAN (z. B. http://192.168.178.50:8001).",
-    CONF_AI_CORE_API_PREFIX: "Frei wählbarer Admin-API-Pfad des Zielservers (Standard: /api/admin/v1).",
-    CONF_AI_CORE_API_KEY: "Wird sicher serverseitig in Home Assistant gespeichert und niemals an den Browser übertragen.",
-    CONF_AI_CORE_WOL_MAC: "Ermöglicht das Aufwecken des AI-Core-PCs direkt aus AI Studio, wenn er schläft (z. B. AA:BB:CC:DD:EE:FF).",
-    CONF_SHOW_PANEL: "Zeigt den Eintrag 'AI Studio' für Administratoren in der Home-Assistant-Seitenleiste an.",
-    CONF_PANEL_THEME: "Wählt zwischen dem Cyan/Magenta-Glas-Look (AI Studio) und deinem aktiven Home-Assistant-Design.",
+_AI_CORE_HELPS: dict[str, dict[str, str]] = {
+    "de": {
+        CONF_AI_CORE_ENABLED: "Bindet einen externen AI-Core-Server serverseitig in AI Studio ein.",
+        CONF_AI_CORE_URL: "Basis-URL deines AI-Core-Servers im LAN (z. B. http://192.168.178.50:8001).",
+        CONF_AI_CORE_API_PREFIX: "Frei wählbarer Admin-API-Pfad des Zielservers (Standard: /api/admin/v1).",
+        CONF_AI_CORE_API_KEY: "Wird sicher serverseitig in Home Assistant gespeichert und niemals an den Browser übertragen.",
+        CONF_AI_CORE_WOL_MAC: "Ermöglicht das Aufwecken des AI-Core-PCs direkt aus AI Studio, wenn er schläft (z. B. AA:BB:CC:DD:EE:FF).",
+        CONF_SHOW_PANEL: "Zeigt den Eintrag 'AI Studio' für Administratoren in der Home-Assistant-Seitenleiste an.",
+        CONF_PANEL_THEME: "Wählt zwischen dem Cyan/Magenta-Glas-Look (AI Studio) und deinem aktiven Home-Assistant-Design.",
+    },
+    "en": {
+        CONF_AI_CORE_ENABLED: "Links an external AI Core server into AI Studio via Home Assistant's backend.",
+        CONF_AI_CORE_URL: "Base URL of your AI Core server on the LAN (e.g. http://192.168.178.50:8001).",
+        CONF_AI_CORE_API_PREFIX: "Custom Admin API path prefix of your backend (default: /api/admin/v1).",
+        CONF_AI_CORE_API_KEY: "Stored strictly server-side in Home Assistant and never sent to the browser.",
+        CONF_AI_CORE_WOL_MAC: "Allows waking a sleeping AI Core host directly from AI Studio (e.g. AA:BB:CC:DD:EE:FF).",
+        CONF_SHOW_PANEL: "Shows the admin-only 'AI Studio' entry in Home Assistant's sidebar.",
+        CONF_PANEL_THEME: "Choose between the Cyan/Magenta glass look (AI Studio) and your active Home Assistant theme.",
+    },
 }
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────
+
+
+def _is_german(hass: HomeAssistant, language: str | None) -> bool:
+    lang = (language or hass.config.language or "en").lower()
+    return lang.startswith("de")
 
 
 def _loaded(hass: HomeAssistant, entry_id: str | None):
@@ -193,7 +220,9 @@ async def _labels(hass: HomeAssistant, language: str | None) -> dict[str, str]:
     return found
 
 
-def _step_text(labels: dict[str, str], steps: list[str]) -> tuple[dict, dict, str, str]:
+def _step_text(
+    labels: dict[str, str], steps: list[str], is_de: bool
+) -> tuple[dict, dict, str, str]:
     names: dict[str, str] = {}
     helps: dict[str, str] = {}
     title = description = ""
@@ -211,9 +240,10 @@ def _step_text(labels: dict[str, str], steps: list[str]) -> tuple[dict, dict, st
                 title = text
             elif rest == "description" and not description:
                 description = text
-    for k, v in _AI_CORE_LABELS_DE.items():
+    loc = "de" if is_de else "en"
+    for k, v in _AI_CORE_LABELS[loc].items():
         names.setdefault(k, v)
-    for k, v in _AI_CORE_HELPS_DE.items():
+    for k, v in _AI_CORE_HELPS[loc].items():
         helps.setdefault(k, v)
     return names, helps, title, description
 
@@ -262,7 +292,9 @@ def _web_search_schema(options: dict[str, Any]) -> vol.Schema:
     return vol.Schema(schema)
 
 
-def _system_fallback_with_panel_schema(options: dict[str, Any]) -> vol.Schema:
+def _system_fallback_with_panel_schema(
+    options: dict[str, Any], is_de: bool = True
+) -> vol.Schema:
     from ..config_flow.schemas import _system_fallback_schema  # noqa: PLC0415
 
     schema = dict(_system_fallback_schema(options).schema)
@@ -280,8 +312,18 @@ def _system_fallback_with_panel_schema(options: dict[str, Any]) -> vol.Schema:
     ] = selector.SelectSelector(
         selector.SelectSelectorConfig(
             options=[
-                {"value": PANEL_THEME_STUDIO, "label": "AI Studio (Cyan/Magenta Glas)"},
-                {"value": PANEL_THEME_HA, "label": "Home Assistant (Aktives HA-Design)"},
+                {
+                    "value": PANEL_THEME_STUDIO,
+                    "label": "AI Studio (Cyan/Magenta Glas)"
+                    if is_de
+                    else "AI Studio (Cyan/Magenta Glass)",
+                },
+                {
+                    "value": PANEL_THEME_HA,
+                    "label": "Home Assistant (Aktives HA-Design)"
+                    if is_de
+                    else "Home Assistant (Active HA Theme)",
+                },
             ],
             mode=selector.SelectSelectorMode.DROPDOWN,
         )
@@ -367,7 +409,7 @@ def _voice_schema_safe(options: dict[str, Any]) -> vol.Schema:
 
 
 async def _sections(
-    hass: HomeAssistant, options: dict[str, Any]
+    hass: HomeAssistant, options: dict[str, Any], is_de: bool = True
 ) -> list[tuple[str, list[str], vol.Schema]]:
     from ..config_flow.schemas import (  # noqa: PLC0415
         _llm_settings_schema,
@@ -395,7 +437,7 @@ async def _sections(
         (
             "system_fallback",
             ["system_fallback"],
-            _system_fallback_with_panel_schema(options),
+            _system_fallback_with_panel_schema(options, is_de),
         ),
         ("web_search", ["web_search", "searxng"], _web_search_schema(options)),
         ("memory", ["memory"], _memory_schema(options)),
@@ -406,13 +448,19 @@ async def _sections(
     ]
 
 
-async def _section_payload(hass, options, labels, sid, steps, schema) -> dict[str, Any]:
-    names, helps, title, description = _step_text(labels, steps)
+async def _section_payload(
+    hass, options, labels, sid, steps, schema, is_de: bool = True
+) -> dict[str, Any]:
+    names, helps, title, description = _step_text(labels, steps, is_de)
     if sid == "ai_core" and not title:
-        title = "AI Core Verbindung"
-        description = "Verbindet ein externes AI-Core-Backend (z. B. Alice Core) sicher über Home Assistant."
+        title = "AI Core Verbindung" if is_de else "AI Core Connection"
+        description = (
+            "Verbindet ein externes AI-Core-Backend sicher über Home Assistant."
+            if is_de
+            else "Connects an external AI Core backend securely through Home Assistant."
+        )
     elif sid == "admin_mcp" and not title:
-        title = "Admin-MCP Zugriffsschutz"
+        title = "Admin-MCP Zugriffsschutz" if is_de else "Admin-MCP Access Control"
     fields, values = form_fields(_serialize(schema), options, names, helps)
     return {
         "id": sid,
@@ -868,10 +916,12 @@ async def ws_settings(hass, connection, msg):
     if entry is None:
         return
     options = dict(entry.options)
-    labels = await _labels(hass, msg.get("language"))
-    sec_defs = await _sections(hass, options)
+    lang = msg.get("language")
+    is_de = _is_german(hass, lang)
+    labels = await _labels(hass, lang)
+    sec_defs = await _sections(hass, options, is_de)
     sections = [
-        await _section_payload(hass, options, labels, sid, steps, schema)
+        await _section_payload(hass, options, labels, sid, steps, schema, is_de)
         for sid, steps, schema in sec_defs
     ]
     connection.send_result(msg["id"], {"sections": sections})
@@ -893,8 +943,10 @@ async def ws_settings_save(hass, connection, msg):
     if entry is None:
         return
     options = dict(entry.options)
-    labels = await _labels(hass, msg.get("language"))
-    sec_defs = await _sections(hass, options)
+    lang = msg.get("language")
+    is_de = _is_german(hass, lang)
+    labels = await _labels(hass, lang)
+    sec_defs = await _sections(hass, options, is_de)
     schema = next((s for sid, _st, s in sec_defs if sid == msg["section"]), None)
     if schema is None:
         connection.send_error(msg["id"], "unknown_section", msg["section"])
@@ -1145,10 +1197,10 @@ async def ws_voice_enroll(hass, connection, msg):
     mgr = data.get("voice_id")
     sats = _satellites_safe(hass)
     if mgr is None or not mgr.enabled:
-        connection.send_error(msg["id"], "disabled", "Stimmerkennung bitte zuerst aktivieren.")
+        connection.send_error(msg["id"], "disabled", "Turn voice recognition on first.")
         return
     if msg["satellite"] not in sats or msg["person"] not in mgr.persons():
-        connection.send_error(msg["id"], "unknown", "Unbekannte Person oder Satellit.")
+        connection.send_error(msg["id"], "unknown", "Unknown person or satellite.")
         return
     entity_id, name = sats[msg["satellite"]]
     fallback = (hass.config.language or "en").split("-")[0].lower()
@@ -1420,7 +1472,7 @@ async def _proxy_core(
         return None
     cfg = core_settings(dict(entry.options))
     if not cfg["enabled"]:
-        connection.send_error(msg["id"], "core_disabled", "AI Core Verbindung ist deaktiviert.")
+        connection.send_error(msg["id"], "core_disabled", "AI Core connection is disabled.")
         return None
     try:
         return await async_core_request(
@@ -1883,7 +1935,7 @@ async def ws_core_wol(hass, connection, msg):
         return
     mac = core_settings(dict(entry.options))["wol_mac"]
     if not mac:
-        connection.send_error(msg["id"], "no_mac", "Keine Wake-on-LAN MAC-Adresse hinterlegt.")
+        connection.send_error(msg["id"], "no_mac", "No Wake-on-LAN MAC address configured.")
         return
     try:
         formatted = await async_send_wol(hass, mac)

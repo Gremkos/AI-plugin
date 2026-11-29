@@ -4,6 +4,7 @@
  * Plain build-free Web Component for Home Assistant's sidebar.
  * Talks exclusively to admin-only `ai_plugin/*` websocket commands.
  * Secrets (including ADMIN_API_KEY) never leave Home Assistant.
+ * Automatically adapts UI strings to German (de*) or English (default).
  */
 
 const TABS = [
@@ -32,20 +33,20 @@ const esc = (v) =>
     "'": "&#39;",
   }[c]));
 
-const ago = (iso) => {
+const ago = (iso, isDe) => {
   if (!iso) return "";
   const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
-  if (s < 60) return `vor ${Math.round(s)}s`;
-  if (s < 3600) return `vor ${Math.round(s / 60)}m`;
-  if (s < 86400) return `vor ${Math.round(s / 3600)}h`;
-  return `vor ${Math.round(s / 86400)}d`;
+  if (s < 60) return isDe ? `vor ${Math.round(s)}s` : `${Math.round(s)}s ago`;
+  if (s < 3600) return isDe ? `vor ${Math.round(s / 60)}m` : `${Math.round(s / 60)}m ago`;
+  if (s < 86400) return isDe ? `vor ${Math.round(s / 3600)}h` : `${Math.round(s / 3600)}h ago`;
+  return isDe ? `vor ${Math.round(s / 86400)}d` : `${Math.round(s / 86400)}d ago`;
 };
 
-const when = (iso) => {
+const when = (iso, isDe) => {
   if (!iso) return "";
   const d = new Date(iso);
   const year = d.getFullYear() !== new Date().getFullYear() ? { year: "numeric" } : {};
-  return d.toLocaleString("de-DE", {
+  return d.toLocaleString(isDe ? "de-DE" : undefined, {
     weekday: "short",
     day: "2-digit",
     month: "short",
@@ -701,6 +702,15 @@ class AIStudioPanel extends HTMLElement {
     document.removeEventListener("visibilitychange", this._vis);
   }
 
+  _isDe() {
+    const lang = String(this._hass?.language || navigator.language || "en").toLowerCase();
+    return lang.startsWith("de");
+  }
+
+  _t(de, en) {
+    return this._isDe() ? de : en;
+  }
+
   _savedTheme() {
     try {
       const t = localStorage.getItem("ai_studio_panel_theme");
@@ -738,11 +748,11 @@ class AIStudioPanel extends HTMLElement {
     const btn = this.shadowRoot?.getElementById("htheme");
     if (!btn) return;
     if (this._theme === "home_assistant") {
-      btn.innerHTML = `${icon("M3 10.5L12 3l9 7.5V21h-6v-6H9v6H3z", 13)}HA-Design`;
-      btn.title = "Auf AI Studio Glas-Design umschalten";
+      btn.innerHTML = `${icon("M3 10.5L12 3l9 7.5V21h-6v-6H9v6H3z", 13)}${this._t("HA-Design", "HA Theme")}`;
+      btn.title = this._t("Auf AI Studio Glas-Design umschalten", "Switch to AI Studio glass theme");
     } else {
       btn.innerHTML = `${icon("M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8z", 13)}AI Studio`;
-      btn.title = "Auf Home Assistant Design umschalten";
+      btn.title = this._t("Auf Home Assistant Design umschalten", "Switch to Home Assistant theme");
     }
   }
 
@@ -770,7 +780,8 @@ class AIStudioPanel extends HTMLElement {
     return this._hass.callWS(msg);
   }
 
-  _confirm(title, text, okLabel = "Bestätigen", danger = false) {
+  _confirm(title, text, okLabel, danger = false) {
+    const confirmLabel = okLabel || this._t("Bestätigen", "Confirm");
     return new Promise((resolve) => {
       this._confirmResolve = resolve;
       const box = this.shadowRoot.getElementById("modal-slot");
@@ -780,8 +791,8 @@ class AIStudioPanel extends HTMLElement {
             <h3>${esc(title)}</h3>
             <div class="small" style="font-size:13.5px; color:var(--text);">${esc(text)}</div>
             <div class="row" style="justify-content:flex-end;">
-              <button class="btn ghost sm" data-act="confirm-no">Abbrechen</button>
-              <button class="btn ${danger ? "danger" : "mag"} sm" data-act="confirm-yes">${esc(okLabel)}</button>
+              <button class="btn ghost sm" data-act="confirm-no">${this._t("Abbrechen", "Cancel")}</button>
+              <button class="btn ${danger ? "danger" : "mag"} sm" data-act="confirm-yes">${esc(confirmLabel)}</button>
             </div>
           </div>
         </div>`;
@@ -812,7 +823,10 @@ class AIStudioPanel extends HTMLElement {
     }
     if (!this._entryId || !this._entries.some((e) => e.loaded)) {
       this._fatal({
-        message: "Keine geladene AI-Plugin-Instanz gefunden. Prüfe Einstellungen → Geräte & Dienste.",
+        message: this._t(
+          "Keine geladene AI-Plugin-Instanz gefunden. Prüfe Einstellungen → Geräte & Dienste.",
+          "No loaded AI Plugin entry found. Check Settings → Devices & services."
+        ),
       });
       return;
     }
@@ -854,7 +868,7 @@ class AIStudioPanel extends HTMLElement {
         this._applyTheme(theme, false);
       }
     } catch (e) {
-      this._toast(`Einstellungen: ${e.message || e}`, true);
+      this._toast(`${this._t("Einstellungen", "Settings")}: ${e.message || e}`, true);
     }
   }
 
@@ -1008,7 +1022,7 @@ class AIStudioPanel extends HTMLElement {
       <style>${STYLE}</style>
       <div class="page-wrap">
         <header>
-          <button class="menu" data-act="menu" title="Menü">${icon("M3 6h18M3 12h18M3 18h18", 22)}</button>
+          <button class="menu" data-act="menu" title="${this._t("Menü", "Menu")}">${icon("M3 6h18M3 12h18M3 18h18", 22)}</button>
           <div class="brand-mark">AI</div>
           <div class="brand">
             <h1>AI Studio</h1>
@@ -1016,12 +1030,12 @@ class AIStudioPanel extends HTMLElement {
           </div>
           <div class="hspace"></div>
           <span id="entrysel"></span>
-          <button type="button" class="pill theme-btn" id="htheme" data-act="toggle-theme" title="Design wechseln"></button>
+          <button type="button" class="pill theme-btn" id="htheme" data-act="toggle-theme" title="${this._t("Design wechseln", "Switch theme")}"></button>
           <span class="pill" id="hcore"><span class="dot"></span>Core</span>
-          <span class="pill" id="hstatus"><span class="dot"></span>Verbinde</span>
+          <span class="pill" id="hstatus"><span class="dot"></span>${this._t("Verbinde", "Linking")}</span>
         </header>
         <nav id="nav"></nav>
-        <main id="main"><div class="loading">Initialisiere AI Studio…</div></main>
+        <main id="main"><div class="loading">${this._t("Initialisiere AI Studio…", "Initialising AI Studio…")}</div></main>
       </div>
       <div id="savebar"></div>
       <div id="toast"></div>
@@ -1061,10 +1075,10 @@ class AIStudioPanel extends HTMLElement {
 
   _health() {
     const s = this._status;
-    if (!s || s.error) return ["bad", "Kein Link"];
-    if (s.offline_for_s > 0) return ["warn", "Assist Fallback"];
-    if (!s.health || !s.health.reachable) return ["bad", "Modell Offline"];
-    if (s.health.model_listed === false) return ["warn", "Modell fehlt"];
+    if (!s || s.error) return ["bad", this._t("Kein Link", "No link")];
+    if (s.offline_for_s > 0) return ["warn", this._t("Assist Fallback", "Assist fallback")];
+    if (!s.health || !s.health.reachable) return ["bad", this._t("Modell Offline", "Model offline")];
+    if (s.health.model_listed === false) return ["warn", this._t("Modell fehlt", "Model missing")];
     return ["ok", "Online"];
   }
 
@@ -1078,20 +1092,20 @@ class AIStudioPanel extends HTMLElement {
     const cel = this.shadowRoot.getElementById("hcore");
     if (cel) {
       if (!this._coreEnabled()) {
-        cel.innerHTML = `<span class="dot"></span>Core Aus`;
+        cel.innerHTML = `<span class="dot"></span>${this._t("Core Aus", "Core Off")}`;
       } else if (this._coreStatus?.online) {
         const ol = this._coreStatus.data?.ollama;
         const label = ol?.active_model_loaded ? "Core · VRAM" : "Core · Online";
         cel.innerHTML = `<span class="dot cyan"></span>${label}`;
       } else {
-        cel.innerHTML = `<span class="dot warn"></span>Core Schläft`;
+        cel.innerHTML = `<span class="dot warn"></span>${this._t("Core Schläft", "Core Sleeping")}`;
       }
     }
 
     const sub = this.shadowRoot.getElementById("sub");
     if (sub && this._status) {
       const ver = this._status.version ? `v${this._status.version}` : "";
-      const mod = this._status.model || "kein Modell";
+      const mod = this._status.model || this._t("kein Modell", "no model");
       sub.textContent = `${mod}${ver ? ` · ${ver}` : ""}`;
     }
   }
@@ -1123,12 +1137,12 @@ class AIStudioPanel extends HTMLElement {
       return;
     }
     const names = dirty.map((d) => (this._settings[d] && this._settings[d].title) || d);
-    if (mcpDirty) names.push("MCP-Server");
+    if (mcpDirty) names.push(this._t("MCP-Server", "MCP servers"));
     bar.innerHTML = `<div class="savebar">
-      <span>Ungespeichert</span>
+      <span>${this._t("Ungespeichert", "Unsaved")}</span>
       <div class="small">${esc(names.join(" · "))}</div>
-      <button class="btn ghost sm" data-act="discard">Verwerfen</button>
-      <button class="btn sm" data-act="saveall" ${this._busy ? "disabled" : ""}>${this._busy ? "Speichere…" : "Speichern"}</button>
+      <button class="btn ghost sm" data-act="discard">${this._t("Verwerfen", "Discard")}</button>
+      <button class="btn sm" data-act="saveall" ${this._busy ? "disabled" : ""}>${this._busy ? this._t("Speichere…", "Saving…") : this._t("Speichern", "Save")}</button>
     </div>`;
   }
 
@@ -1145,12 +1159,13 @@ class AIStudioPanel extends HTMLElement {
     return (map[tab] || []).some((s) => this._edits[s] && Object.keys(this._edits[s]).length);
   }
 
-  // ── VIEW 1: STUDIO (Übersicht) ─────────────────────────────────────────
+  // ── VIEW 1: STUDIO (Overview) ──────────────────────────────────────────
 
   _viewStudio() {
     const s = this._status;
-    if (!s) return `<div class="loading">Lade Telemetrie…</div>`;
-    if (s.error) return `<div class="card"><h2>Kein Link</h2><div class="sub">${esc(s.error)}</div></div>`;
+    const isDe = this._isDe();
+    if (!s) return `<div class="loading">${this._t("Lade Telemetrie…", "Loading telemetry…")}</div>`;
+    if (s.error) return `<div class="card"><h2>${this._t("Kein Link", "No link")}</h2><div class="sub">${esc(s.error)}</div></div>`;
 
     const [cls, text] = this._health();
     const a = s.activity || {};
@@ -1170,11 +1185,11 @@ class AIStudioPanel extends HTMLElement {
         const until = ol.until ? new Date(ol.until) : null;
         const keep =
           !until || until.getFullYear() > 2100
-            ? "dauerhaft geladen"
-            : `entlädt um ${until.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })}`;
-        memLine = `${esc(ol.size_gb ?? "?")} GB · ${ol.gpu_pct != null ? `${esc(ol.gpu_pct)}% GPU` : "GPU"}${ol.context ? ` · Kontext ${esc(ol.context)}` : ""} · ${esc(keep)}`;
+            ? this._t("dauerhaft geladen", "kept loaded")
+            : `${this._t("entlädt um", "unloads at")} ${until.toLocaleTimeString(isDe ? "de-DE" : undefined, { hour: "2-digit", minute: "2-digit" })}`;
+        memLine = `${esc(ol.size_gb ?? "?")} GB · ${ol.gpu_pct != null ? `${esc(ol.gpu_pct)}% GPU` : "GPU"}${ol.context ? ` · ${this._t("Kontext", "context")} ${esc(ol.context)}` : ""} · ${esc(keep)}`;
       } else {
-        memLine = `<span style="color:var(--amber)">kalt (nicht im VRAM geladen)</span>`;
+        memLine = `<span style="color:var(--amber)">${this._t("kalt (nicht im VRAM geladen)", "cold (not loaded in VRAM)")}</span>`;
       }
     }
 
@@ -1186,7 +1201,7 @@ class AIStudioPanel extends HTMLElement {
         const kind = t.kind || "answered";
         return `<div class="turn ${esc(kind)}">
           <div class="meta">
-            <span>${esc(ago(t.time))}</span>
+            <span>${esc(ago(t.time, isDe))}</span>
             ${t.device_name ? `<span class="chip v">${esc(t.device_name)}</span>` : ""}
             <span>${esc(t.seconds)}s</span>
             ${kind !== "answered" ? `<span class="chip ${kind === "error" ? "r" : kind === "offline" ? "a" : kind === "automation" ? "g" : "x"}">${esc(kind)}</span>` : ""}
@@ -1208,23 +1223,23 @@ class AIStudioPanel extends HTMLElement {
             <b>${esc(text)}</b>
             ${h.reachable ? `<span class="small">${esc(h.ms)} ms</span>` : ""}
             <div class="hspace"></div>
-            <button class="btn ghost sm" data-act="recheck">Jetzt prüfen</button>
-            <button class="btn ghost sm" data-act="reload">Plugin neu laden</button>
+            <button class="btn ghost sm" data-act="recheck">${this._t("Jetzt prüfen", "Check now")}</button>
+            <button class="btn ghost sm" data-act="reload">${this._t("Plugin neu laden", "Reload plugin")}</button>
           </div>
-          <div class="big">${esc(s.model || "kein Modell")}</div>
+          <div class="big">${esc(s.model || this._t("kein Modell", "no model"))}</div>
           <div class="linkgrid">
             <dl class="kv">
               <dt>Server</dt><dd>${esc(s.server || "-")}</dd>
               ${h.reachable
-                ? `<dt>Modelle</dt><dd>${esc(h.models)} verfügbar${h.model_listed === false ? ' · <span style="color:var(--amber)">nicht gelistet</span>' : ""}</dd>`
-                : `<dt>Fehler</dt><dd style="color:var(--red)">${esc(h.error || "nicht erreichbar")}</dd>`}
+                ? `<dt>${this._t("Modelle", "Models")}</dt><dd>${esc(h.models)} ${this._t("verfügbar", "available")}${h.model_listed === false ? ` · <span style="color:var(--amber)">${this._t("nicht gelistet", "not listed")}</span>` : ""}</dd>`
+                : `<dt>${this._t("Fehler", "Error")}</dt><dd style="color:var(--red)">${esc(h.error || this._t("nicht erreichbar", "unreachable"))}</dd>`}
               ${memLine ? `<dt>VRAM</dt><dd>${memLine}</dd>` : ""}
-              <dt>Läuft seit</dt><dd>${esc(dateTime(a.started))}</dd>
-              ${a.last_error ? `<dt>Letzter Fehler</dt><dd style="color:var(--red)">${esc(a.last_error)}</dd>` : ""}
+              <dt>${this._t("Läuft seit", "Running since")}</dt><dd>${esc(dateTime(a.started))}</dd>
+              ${a.last_error ? `<dt>${this._t("Letzter Fehler", "Last error")}</dt><dd style="color:var(--red)">${esc(a.last_error)}</dd>` : ""}
             </dl>
             <div class="sparks">
-              ${this._spark(lat, "Server-Latenz", "ms", (h.history || []).length)}
-              ${this._spark(replies, "Antwortzeit (Turns)", "s", replies.length)}
+              ${this._spark(lat, this._t("Server-Latenz", "Server latency"), "ms", (h.history || []).length)}
+              ${this._spark(replies, this._t("Antwortzeit (Turns)", "Reply time (turns)"), "s", replies.length)}
             </div>
           </div>
         </div>
@@ -1234,40 +1249,43 @@ class AIStudioPanel extends HTMLElement {
 
       <div class="tiles">
         <div class="tile c"><b>${c.turns || 0}</b><span>Turns</span></div>
-        <div class="tile"><b>${a.avg_seconds != null ? `${a.avg_seconds}s` : "–"}</b><span>Ø Antwortzeit</span></div>
+        <div class="tile"><b>${a.avg_seconds != null ? `${a.avg_seconds}s` : "–"}</b><span>${this._t("Ø Antwortzeit", "Avg reply")}</span></div>
         <div class="tile a"><b>${sgTotal}</b><span>Safeguards</span></div>
-        <div class="tile m"><b>${c.offline || 0}</b><span>Assist Fallbacks</span></div>
-        <div class="tile"><b>${c.echo || 0}</b><span>Echos gefiltert</span></div>
+        <div class="tile m"><b>${c.offline || 0}</b><span>${this._t("Assist Fallbacks", "Assist handoffs")}</span></div>
+        <div class="tile"><b>${c.echo || 0}</b><span>${this._t("Echos gefiltert", "Echoes dropped")}</span></div>
         <div class="tile"><b>${s.tools_builtin}+${s.mcp.tools}</b><span>Tools HA+MCP</span></div>
-        <div class="tile"><b>${s.mcp.connected}/${s.mcp.total}</b><span>MCP Aktiv</span></div>
-        <div class="tile m"><b>${s.voice.enabled ? s.voice.people : "aus"}</b><span>Stimmen</span></div>
-        <div class="tile"><b>${s.diary_notes}</b><span>Plugin Tagebuch</span></div>
-        <div class="tile"><b>${s.scheduled}</b><span>Geplant</span></div>
+        <div class="tile"><b>${s.mcp.connected}/${s.mcp.total}</b><span>${this._t("MCP Aktiv", "MCP linked")}</span></div>
+        <div class="tile m"><b>${s.voice.enabled ? s.voice.people : this._t("aus", "off")}</b><span>${this._t("Stimmen", "Voices")}</span></div>
+        <div class="tile"><b>${s.diary_notes}</b><span>${this._t("Plugin Tagebuch", "Plugin diary")}</span></div>
+        <div class="tile"><b>${s.scheduled}</b><span>${this._t("Geplant", "Scheduled")}</span></div>
       </div>
 
       <div class="cols">
         <div class="card">
-          <h2>Tool-Nutzung</h2>
-          <div class="sub">Seit dem letzten Neustart.</div>
+          <h2>${this._t("Tool-Nutzung", "Tool usage")}</h2>
+          <div class="sub">${this._t("Seit dem letzten Neustart.", "Since the last start.")}</div>
           ${Object.keys(tools).length
             ? `<div class="bars">${Object.entries(tools).map(([k, v]) => `<div class="bar"><em>${esc(k)}</em><div class="track"><div class="fill" style="width:${(v / tmax) * 100}%"></div></div><span>${v}</span></div>`).join("")}</div>`
-            : `<div class="empty">Noch keine Tools genutzt</div>`}
+            : `<div class="empty">${this._t("Noch keine Tools genutzt", "No tools used yet")}</div>`}
         </div>
         <div class="card">
           <h2>Safeguards &amp; Features</h2>
-          <div class="sub">Korrekturen seit dem letzten Neustart.</div>
+          <div class="sub">${this._t("Korrekturen seit dem letzten Neustart.", "Checks that changed a reply since the last start.")}</div>
           ${sgTotal
             ? `<div class="bars">${Object.entries(sg).map(([k, v]) => `<div class="bar amber"><em>${esc(k)}</em><div class="track"><div class="fill" style="width:${(v / smax) * 100}%"></div></div><span>${v}</span></div>`).join("")}</div>`
-            : `<div class="empty">Keine Eingriffe</div>`}
-          <h2 style="margin-top:16px">Eingebaute Features</h2>
+            : `<div class="empty">${this._t("Keine Eingriffe", "None fired")}</div>`}
+          <h2 style="margin-top:16px">${this._t("Eingebaute Features", "Built-in features")}</h2>
           <div class="chips">${(s.features || []).map((f) => `<span class="chip ${featuresOff.has(f) ? "x" : "g"}">${featuresOff.has(f) ? "○" : "●"} ${esc(this._fieldLabel("tools", f))}</span>`).join("")}</div>
         </div>
       </div>
 
       <div class="card">
-        <h2>Live-Feed</h2>
-        <div class="sub">Die letzten ${a.turns ? a.turns.length : 0} Turns im RAM (aktualisiert alle 5 Sekunden).</div>
-        <div class="feed">${turns || `<div class="empty">Warte auf den ersten Turn…</div>`}</div>
+        <h2>${this._t("Live-Feed", "Live feed")}</h2>
+        <div class="sub">${this._t(
+          `Die letzten ${a.turns ? a.turns.length : 0} Turns im RAM (aktualisiert alle 5 Sekunden).`,
+          `Last ${a.turns ? a.turns.length : 0} turns in memory (updates every 5 seconds).`
+        )}</div>
+        <div class="feed">${turns || `<div class="empty">${this._t("Warte auf den ersten Turn…", "Waiting for the first turn…")}</div>`}</div>
       </div>`;
   }
 
@@ -1276,22 +1294,25 @@ class AIStudioPanel extends HTMLElement {
     if (!this._coreEnabled()) {
       return `<div class="card">
         <h2>AI Core Bridge</h2>
-        <div class="sub">Kein externer AI-Core-Server verbunden. Du kannst jederzeit einen eigenen Endpunkt im Tab „AI Core“ anbinden.</div>
-        <button class="btn sm" data-tab="aicore">AI Core einrichten</button>
+        <div class="sub">${this._t(
+          "Kein externer AI-Core-Server verbunden. Du kannst jederzeit einen eigenen Endpunkt im Tab „AI Core“ anbinden.",
+          "No external AI Core server connected. You can link any compatible endpoint in the 'AI Core' tab at any time."
+        )}</div>
+        <button class="btn sm" data-tab="aicore">${this._t("AI Core einrichten", "Set up AI Core")}</button>
       </div>`;
     }
 
     if (!cs || !cs.online) {
       return `<div class="card">
-        <h2>AI Core · Offline / Schläft</h2>
-        <div class="notice amber" style="margin-bottom:12px;">${esc(cs?.error || "AI Core ist aktuell nicht erreichbar.")}</div>
+        <h2>${this._t("AI Core · Offline / Schläft", "AI Core · Offline / Sleeping")}</h2>
+        <div class="notice amber" style="margin-bottom:12px;">${esc(cs?.error || this._t("AI Core ist aktuell nicht erreichbar.", "AI Core is currently unreachable."))}</div>
         <dl class="kv" style="margin-bottom:12px;">
-          <dt>Endpunkt</dt><dd>${esc((cs?.url || "") + (cs?.api_prefix || ""))}</dd>
+          <dt>${this._t("Endpunkt", "Endpoint")}</dt><dd>${esc((cs?.url || "") + (cs?.api_prefix || ""))}</dd>
         </dl>
         <div class="row wrap">
-          ${cs?.wol_mac ? `<button class="btn mag sm" data-act="core-wol">PC aufwecken (Wake-on-LAN)</button>` : ""}
-          <button class="btn ghost sm" data-act="recheck">Erneut prüfen</button>
-          <button class="btn ghost sm" data-tab="aicore">Einstellungen</button>
+          ${cs?.wol_mac ? `<button class="btn mag sm" data-act="core-wol">${this._t("PC aufwecken (Wake-on-LAN)", "Wake host (Wake-on-LAN)")}</button>` : ""}
+          <button class="btn ghost sm" data-act="recheck">${this._t("Erneut prüfen", "Check again")}</button>
+          <button class="btn ghost sm" data-tab="aicore">${this._t("Einstellungen", "Settings")}</button>
         </div>
       </div>`;
     }
@@ -1306,48 +1327,54 @@ class AIStudioPanel extends HTMLElement {
 
     const countdownText =
       act.pending_messages > 0 && act.archive_countdown_seconds != null
-        ? `${act.pending_messages} offen · Tagebuch in ${fmtDur(act.archive_countdown_seconds)}`
-        : `${act.idle_minutes || 0} min inaktiv · Buffer sauber`;
+        ? this._t(
+            `${act.pending_messages} offen · Tagebuch in ${fmtDur(act.archive_countdown_seconds)}`,
+            `${act.pending_messages} pending · archive in ${fmtDur(act.archive_countdown_seconds)}`
+          )
+        : this._t(
+            `${act.idle_minutes || 0} min inaktiv · Buffer sauber`,
+            `${act.idle_minutes || 0} min idle · buffer clean`
+          );
 
     return `<div class="card">
       <h2>AI Core · Live</h2>
       <div class="linkhead">
         <span class="dot ${d.worker?.status === "busy" ? "warn" : "ok"}"></span>
-        <b>${esc(d.worker?.status === "busy" ? d.worker.task || "Arbeitet" : "Bereit")}</b>
+        <b>${esc(d.worker?.status === "busy" ? d.worker.task || this._t("Arbeitet", "Busy") : this._t("Bereit", "Ready"))}</b>
         <span class="small">Uptime ${fmtDur(d.uptime_seconds)}</span>
         <div class="hspace"></div>
-        <button class="btn sm" data-act="core-load">VRAM Laden</button>
-        <button class="btn ghost sm" data-act="core-unload">Entladen</button>
+        <button class="btn sm" data-act="core-load">${this._t("VRAM Laden", "Load VRAM")}</button>
+        <button class="btn ghost sm" data-act="core-unload">${this._t("Entladen", "Unload")}</button>
       </div>
 
       <dl class="kv" style="margin:8px 0 12px;">
         <dt>Ollama VRAM</dt>
-        <dd>${ol.reachable ? (loaded.length ? `${fmtBytes(ol.vram_used_bytes)} (${loaded.map((m) => m.name).join(", ")})` : "Kalt (0 MB VRAM)") : "Ollama offline"}</dd>
-        <dt>Gedächtnis</dt>
-        <dd>${mem.diary_entries || 0} Tagebücher · ${mem.graph_facts || 0} Graph-Fakten · ${mem.buffer_total || 0} Buffer</dd>
-        <dt>Nachtwächter</dt><dd>${esc(countdownText)}</dd>
-        <dt>Letzte Inferenz</dt>
-        <dd>${inf.total_s != null ? `${inf.total_s}s (TTFT ${inf.ttft_s}s · ${esc(inf.speaker || "?")})` : "noch keine"}</dd>
-        <dt>Qwen-Trichter</dt>
-        <dd>${qwen.enabled ? (qwen.reachable === false ? "Aktiv (Port nicht erreichbar!)" : "Aktiv") : "Deaktiviert"}</dd>
+        <dd>${ol.reachable ? (loaded.length ? `${fmtBytes(ol.vram_used_bytes)} (${loaded.map((m) => m.name).join(", ")})` : this._t("Kalt (0 MB VRAM)", "Cold (0 MB VRAM)")) : "Ollama offline"}</dd>
+        <dt>${this._t("Gedächtnis", "Memory")}</dt>
+        <dd>${mem.diary_entries || 0} ${this._t("Tagebücher", "diary")} · ${mem.graph_facts || 0} ${this._t("Graph-Fakten", "graph facts")} · ${mem.buffer_total || 0} Buffer</dd>
+        <dt>${this._t("Nachtwächter", "Archiver")}</dt><dd>${esc(countdownText)}</dd>
+        <dt>${this._t("Letzte Inferenz", "Last inference")}</dt>
+        <dd>${inf.total_s != null ? `${inf.total_s}s (TTFT ${inf.ttft_s}s · ${esc(inf.speaker || "?")})` : this._t("noch keine", "none yet")}</dd>
+        <dt>${this._t("TTS-Proxy", "TTS Proxy")}</dt>
+        <dd>${qwen.enabled ? (qwen.reachable === false ? this._t("Aktiv (Port nicht erreichbar!)", "Active (port unreachable!)") : this._t("Aktiv", "Active")) : this._t("Deaktiviert", "Disabled")}</dd>
       </dl>
 
       <div class="act-grid">
         <button class="act-tile" data-act="core-action" data-action="archive-now">
-          <strong>Tagebuch jetzt schreiben</strong>
-          <span>Offene Nachrichten sofort auswerten</span>
+          <strong>${this._t("Tagebuch jetzt schreiben", "Archive diary now")}</strong>
+          <span>${this._t("Offene Nachrichten sofort auswerten", "Process pending messages immediately")}</span>
         </button>
         <button class="act-tile" data-act="core-action" data-action="push-ha">
-          <strong>HA-Sensoren syncen</strong>
-          <span>Stats &amp; Buffer an HA pushen</span>
+          <strong>${this._t("HA-Sensoren syncen", "Sync HA sensors")}</strong>
+          <span>${this._t("Stats & Buffer an HA pushen", "Push stats & buffer to HA")}</span>
         </button>
         <button class="act-tile" data-act="core-action" data-action="wake">
-          <strong>Wake / Bereit</strong>
-          <span>Idle-Timer zurücksetzen</span>
+          <strong>${this._t("Wake / Bereit", "Wake / Ready")}</strong>
+          <span>${this._t("Idle-Timer zurücksetzen", "Reset idle timer")}</span>
         </button>
         <button class="act-tile danger" data-act="core-sleep">
-          <strong>AI Core schlafen legen</strong>
-          <span>Archiviert &amp; startet ${esc(d.security?.sleep_mode || "shutdown")}</span>
+          <strong>${this._t("AI Core schlafen legen", "Put AI Core to sleep")}</strong>
+          <span>${this._t("Archiviert & startet", "Archives & triggers")} ${esc(d.security?.sleep_mode || "shutdown")}</span>
         </button>
       </div>
     </div>`;
@@ -1356,7 +1383,7 @@ class AIStudioPanel extends HTMLElement {
   _spark(values, title, unit, count) {
     const pts = values.filter((v) => v != null);
     if (pts.length < 2) {
-      return `<div class="spark"><div class="spark-t">${esc(title)}</div><div class="small">${count ? "sammle Daten…" : "noch keine Daten"}</div></div>`;
+      return `<div class="spark"><div class="spark-t">${esc(title)}</div><div class="small">${count ? this._t("sammle Daten…", "collecting…") : this._t("noch keine Daten", "no data yet")}</div></div>`;
     }
     const W = 280, H = 48, max = Math.max(...pts) || 1, n = values.length;
     const x = (i) => (n === 1 ? W / 2 : (i * W) / (n - 1));
@@ -1366,21 +1393,24 @@ class AIStudioPanel extends HTMLElement {
     const last = pts[pts.length - 1];
     const avg = pts.reduce((p, q) => p + q, 0) / pts.length;
     const fmt = (v) => (unit === "ms" ? Math.round(v) : Math.round(v * 10) / 10);
-    return `<div class="spark"><div class="spark-t">${esc(title)}<span>jetzt ${fmt(last)} ${unit} · Ø ${fmt(avg)} · max ${fmt(max)}</span></div>
+    return `<div class="spark"><div class="spark-t">${esc(title)}<span>${this._t("jetzt", "now")} ${fmt(last)} ${unit} · ${this._t("Ø", "avg")} ${fmt(avg)} · max ${fmt(max)}</span></div>
       <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"><polyline points="${line}" fill="none" stroke="var(--cyan)" stroke-width="1.6" vector-effect="non-scaling-stroke"/>${fails}</svg></div>`;
   }
 
-  // ── VIEW 2: AI CORE (Endpunkt + volle Kontrolle über AI Core) ──────────
+  // ── VIEW 2: AI CORE ────────────────────────────────────────────────────
 
   _viewAICore() {
     const connCard = this._sectionCard("ai_core", {
-      title: "AI Core Endpunkt-Verbindung (Home Assistant -> Backend)",
-      sub: "Frei wählbarer Endpunkt für AI Core oder kompatible Server. Der Admin-API-Key bleibt ausschließlich serverseitig in Home Assistant.",
+      title: this._t("AI Core Endpunkt-Verbindung (Home Assistant -> Backend)", "AI Core Endpoint Connection (Home Assistant -> Backend)"),
+      sub: this._t(
+        "Frei wählbarer Endpunkt für AI Core oder kompatible Server. Der Admin-API-Key bleibt ausschließlich serverseitig in Home Assistant.",
+        "Configurable endpoint for AI Core or compatible backends. The Admin API Key stays strictly server-side in Home Assistant."
+      ),
       wide: true,
       after: `
         <div class="row wrap" style="margin-top:12px;">
-          <button class="btn ghost sm" data-act="core-test">Verbindung testen</button>
-          ${this._coreStatus?.wol_mac ? `<button class="btn mag sm" data-act="core-wol">Wake-on-LAN senden</button>` : ""}
+          <button class="btn ghost sm" data-act="core-test">${this._t("Verbindung testen", "Test connection")}</button>
+          ${this._coreStatus?.wol_mac ? `<button class="btn mag sm" data-act="core-wol">${this._t("Wake-on-LAN senden", "Send Wake-on-LAN")}</button>` : ""}
           ${this._coreTestResult ? `<span class="chip ${this._coreTestResult.ok ? "g" : "r"}">${esc(this._coreTestResult.msg)}</span>` : ""}
         </div>`,
     });
@@ -1388,8 +1418,11 @@ class AIStudioPanel extends HTMLElement {
     if (!this._coreEnabled()) {
       return `<div class="cols">${connCard}
         <div class="card wide">
-          <h2>AI Core ist deaktiviert</h2>
-          <div class="sub">Aktiviere oben „AI Core Verbindung aktivieren“, trage URL, Admin-API-Präfix (Standard <code>/api/admin/v1</code>) und deinen <code>ADMIN_API_KEY</code> ein und klicke unten auf <b>Speichern</b>.</div>
+          <h2>${this._t("AI Core ist deaktiviert", "AI Core is disabled")}</h2>
+          <div class="sub">${this._t(
+            "Aktiviere oben „AI Core Verbindung aktivieren“, trage URL, Admin-API-Präfix (Standard /api/admin/v1) und deinen ADMIN_API_KEY ein und klicke unten auf Speichern.",
+            "Enable 'Enable AI Core connection' above, enter your URL, Admin API prefix (default /api/admin/v1) and ADMIN_API_KEY, then click Save below."
+          )}</div>
         </div>
       </div>`;
     }
@@ -1397,21 +1430,21 @@ class AIStudioPanel extends HTMLElement {
     if (!this._coreStatus?.online) {
       return `<div class="cols">${connCard}
         <div class="card wide">
-          <h2>AI Core aktuell offline</h2>
-          <div class="notice amber">${esc(this._coreStatus?.error || "Server nicht erreichbar.")}</div>
+          <h2>${this._t("AI Core aktuell offline", "AI Core currently offline")}</h2>
+          <div class="notice amber">${esc(this._coreStatus?.error || this._t("Server nicht erreichbar.", "Server unreachable."))}</div>
         </div>
       </div>`;
     }
 
     const subnav = `
       <div class="subtabs">
-        <button class="subtab ${this._coreSub === "config" ? "on" : ""}" data-coresub="config">Konfiguration</button>
-        <button class="subtab ${this._coreSub === "prompt" ? "on" : ""}" data-coresub="prompt">Archivar-Prompt</button>
-        <button class="subtab ${this._coreSub === "security" ? "on" : ""}" data-coresub="security">Secrets &amp; API-Schutz</button>
-        <button class="subtab ${this._coreSub === "logs" ? "on" : ""}" data-coresub="logs">Live-Logs</button>
+        <button class="subtab ${this._coreSub === "config" ? "on" : ""}" data-coresub="config">${this._t("Konfiguration", "Configuration")}</button>
+        <button class="subtab ${this._coreSub === "prompt" ? "on" : ""}" data-coresub="prompt">${this._t("Archivar-Prompt", "Archiver Prompt")}</button>
+        <button class="subtab ${this._coreSub === "security" ? "on" : ""}" data-coresub="security">${this._t("Secrets & API-Schutz", "Secrets & Security")}</button>
+        <button class="subtab ${this._coreSub === "logs" ? "on" : ""}" data-coresub="logs">${this._t("Live-Logs", "Live Logs")}</button>
       </div>`;
 
-    let body = `<div class="loading">Lade AI Core Daten…</div>`;
+    let body = `<div class="loading">${this._t("Lade AI Core Daten…", "Loading AI Core data…")}</div>`;
     if (this._coreSub === "config") body = this._viewAICoreConfig();
     else if (this._coreSub === "prompt") body = this._viewAICorePrompt();
     else if (this._coreSub === "security") body = this._viewAICoreSecurity();
@@ -1422,33 +1455,33 @@ class AIStudioPanel extends HTMLElement {
 
   _viewAICoreConfig() {
     const c = this._coreConfig;
-    if (!c) return `<div class="loading">Lade Konfiguration…</div>`;
+    if (!c) return `<div class="loading">${this._t("Lade Konfiguration…", "Loading configuration…")}</div>`;
     const modelOpts = (this._coreModels || [])
       .map((m) => `<option value="${esc(m.name)}"></option>`)
       .join("");
 
     return `
-      ${this._coreRestartFields.length ? `<div class="notice amber">Gespeichert! Diese Felder werden erst nach Neustart des AI Core aktiv: <b>${esc(this._coreRestartFields.join(", "))}</b></div>` : ""}
+      ${this._coreRestartFields.length ? `<div class="notice amber">${this._t("Gespeichert! Diese Felder werden erst nach Neustart des AI Core aktiv:", "Saved! These fields require an AI Core restart:")} <b>${esc(this._coreRestartFields.join(", "))}</b></div>` : ""}
       <div class="cols" id="core-cfg-form">
         <div class="card">
-          <h2>Ollama &amp; Modelle</h2>
+          <h2>${this._t("Ollama & Modelle", "Ollama & Models")}</h2>
           <div class="form-grid">
             <div class="fg full"><label>Ollama API URL</label><input id="cc-ollama_url" class="mono" value="${esc(c.ollama_url)}"></div>
             <div class="fg full">
-              <label><span>Hauptmodell (Live-Wechsel)</span></label>
+              <label><span>${this._t("Hauptmodell (Live-Wechsel)", "Primary model (live switch)")}</span></label>
               <input id="cc-model_name" class="mono" list="cc-model-list" value="${esc(c.model_name)}">
               <datalist id="cc-model-list">${modelOpts}</datalist>
             </div>
             <div class="fg full">
               <label>
-                <span>Embedding-Modell</span>
-                <span style="color:var(--amber); font-weight:400;"><input id="cc-unlock-embed" type="checkbox" style="width:auto; margin-right:4px;">Entsperren</span>
+                <span>${this._t("Embedding-Modell", "Embedding model")}</span>
+                <span style="color:var(--amber); font-weight:400;"><input id="cc-unlock-embed" type="checkbox" style="width:auto; margin-right:4px;">${this._t("Entsperren", "Unlock")}</span>
               </label>
               <input id="cc-embed_model" class="mono" value="${esc(c.embed_model)}" disabled>
             </div>
             <div class="fg full">
               <div class="trow">
-                <div><div class="tt">VRAM-Warmup beim Start</div><div class="td">Lädt das Hauptmodell beim Start direkt in die GPU</div></div>
+                <div><div class="tt">${this._t("VRAM-Warmup beim Start", "VRAM warmup on start")}</div><div class="td">${this._t("Lädt das Hauptmodell beim Start direkt in die GPU", "Pre-loads the primary model into GPU VRAM at startup")}</div></div>
                 <label class="switch"><input id="cc-warmup_on_start" type="checkbox" ${c.warmup_on_start ? "checked" : ""}><i></i></label>
               </div>
             </div>
@@ -1456,18 +1489,18 @@ class AIStudioPanel extends HTMLElement {
         </div>
 
         <div class="card">
-          <h2>Qwen-Trichter &amp; HA-Bridge</h2>
+          <h2>${this._t("TTS-Proxy & HA-Bridge", "TTS Proxy & HA Bridge")}</h2>
           <div class="form-grid">
             <div class="fg full">
               <div class="trow">
-                <div><div class="tt">Qwen-TTS Trichter aktiv</div><div class="td">Leitet /v1/audio/speech an Qwen TTS weiter</div></div>
+                <div><div class="tt">${this._t("TTS-Proxy aktiv", "TTS proxy enabled")}</div><div class="td">${this._t("Leitet /v1/audio/speech an den lokalen TTS-Server weiter", "Forwards /v1/audio/speech to the local TTS server")}</div></div>
                 <label class="switch mag"><input id="cc-qwen_tts_enabled" type="checkbox" ${c.qwen_tts_enabled ? "checked" : ""}><i></i></label>
               </div>
             </div>
-            <div class="fg full"><label>Qwen TTS Ziel-URL</label><input id="cc-qwen_real_url" class="mono" value="${esc(c.qwen_real_url)}"></div>
+            <div class="fg full"><label>${this._t("TTS Ziel-URL", "TTS target URL")}</label><input id="cc-qwen_real_url" class="mono" value="${esc(c.qwen_real_url)}"></div>
             <div class="fg full">
               <div class="trow">
-                <div><div class="tt">Home Assistant Sensor-Bridge</div><div class="td">Sendet Status, Memory &amp; Inferenzzeiten an HA</div></div>
+                <div><div class="tt">${this._t("Home Assistant Sensor-Bridge", "Home Assistant sensor bridge")}</div><div class="td">${this._t("Sendet Status, Memory & Inferenzzeiten an HA", "Pushes status, memory stats & inference times to HA")}</div></div>
                 <label class="switch"><input id="cc-ha_enabled" type="checkbox" ${c.ha_enabled ? "checked" : ""}><i></i></label>
               </div>
             </div>
@@ -1476,53 +1509,53 @@ class AIStudioPanel extends HTMLElement {
         </div>
 
         <div class="card">
-          <h2>Gedächtnis &amp; Hybrid-Suche</h2>
+          <h2>${this._t("Gedächtnis & Hybrid-Suche", "Memory & Hybrid Search")}</h2>
           <div class="form-grid">
-            <div class="fg"><label>Halbwertszeit (Tage)</label><input id="cc-half_life_days" type="number" step="0.5" value="${esc(c.half_life_days)}"></div>
-            <div class="fg"><label>Top Tagebuch-Treffer</label><input id="cc-top_diary_hits" type="number" value="${esc(c.top_diary_hits)}"></div>
-            <div class="fg"><label>Vektor-Gewichtung (0–1)</label><input id="cc-vector_weight" type="number" step="0.05" value="${esc(c.vector_weight)}"></div>
-            <div class="fg"><label>BM25-Gewichtung (0–1)</label><input id="cc-bm25_weight" type="number" step="0.05" value="${esc(c.bm25_weight)}"></div>
-            <div class="fg"><label>Vektor-Pool Größe</label><input id="cc-vector_pool_size" type="number" value="${esc(c.vector_pool_size)}"></div>
-            <div class="fg"><label>Kurzzeit-Kontext (Msgs)</label><input id="cc-recent_history_limit" type="number" value="${esc(c.recent_history_limit)}"></div>
-            <div class="fg"><label>Graph max. pro Wort</label><input id="cc-graph_max_per_word" type="number" value="${esc(c.graph_max_per_word)}"></div>
-            <div class="fg"><label>Graph max. gesamt</label><input id="cc-graph_max_total" type="number" value="${esc(c.graph_max_total)}"></div>
-            <div class="fg"><label>HA Buffer-Limit</label><input id="cc-ha_buffer_limit" type="number" value="${esc(c.ha_buffer_limit)}"></div>
-            <div class="fg"><label>SQLite Archiv-Limit</label><input id="cc-archive_retention_limit" type="number" value="${esc(c.archive_retention_limit)}"></div>
+            <div class="fg"><label>${this._t("Halbwertszeit (Tage)", "Half-life (days)")}</label><input id="cc-half_life_days" type="number" step="0.5" value="${esc(c.half_life_days)}"></div>
+            <div class="fg"><label>${this._t("Top Tagebuch-Treffer", "Top diary hits")}</label><input id="cc-top_diary_hits" type="number" value="${esc(c.top_diary_hits)}"></div>
+            <div class="fg"><label>${this._t("Vektor-Gewichtung (0–1)", "Vector weight (0–1)")}</label><input id="cc-vector_weight" type="number" step="0.05" value="${esc(c.vector_weight)}"></div>
+            <div class="fg"><label>${this._t("BM25-Gewichtung (0–1)", "BM25 weight (0–1)")}</label><input id="cc-bm25_weight" type="number" step="0.05" value="${esc(c.bm25_weight)}"></div>
+            <div class="fg"><label>${this._t("Vektor-Pool Größe", "Vector pool size")}</label><input id="cc-vector_pool_size" type="number" value="${esc(c.vector_pool_size)}"></div>
+            <div class="fg"><label>${this._t("Kurzzeit-Kontext (Msgs)", "Short-term context (msgs)")}</label><input id="cc-recent_history_limit" type="number" value="${esc(c.recent_history_limit)}"></div>
+            <div class="fg"><label>${this._t("Graph max. pro Wort", "Graph max per word")}</label><input id="cc-graph_max_per_word" type="number" value="${esc(c.graph_max_per_word)}"></div>
+            <div class="fg"><label>${this._t("Graph max. gesamt", "Graph max total")}</label><input id="cc-graph_max_total" type="number" value="${esc(c.graph_max_total)}"></div>
+            <div class="fg"><label>${this._t("HA Buffer-Limit", "HA buffer limit")}</label><input id="cc-ha_buffer_limit" type="number" value="${esc(c.ha_buffer_limit)}"></div>
+            <div class="fg"><label>${this._t("SQLite Archiv-Limit", "SQLite archive limit")}</label><input id="cc-archive_retention_limit" type="number" value="${esc(c.archive_retention_limit)}"></div>
           </div>
         </div>
 
         <div class="card">
-          <h2>Nachtwächter, Sprecher &amp; Power</h2>
+          <h2>${this._t("Nachtwächter, Sprecher & Power", "Archiver, Speakers & Power")}</h2>
           <div class="form-grid">
-            <div class="fg"><label>Tagebuch nach Inaktivität (s)</label><input id="cc-idle_archive_seconds" type="number" value="${esc(c.idle_archive_seconds)}"></div>
-            <div class="fg"><label>Prüfintervall (s)</label><input id="cc-idle_check_interval" type="number" value="${esc(c.idle_check_interval)}"></div>
-            <div class="fg"><label>Archivar LLM-Timeout (s)</label><input id="cc-archiver_timeout_seconds" type="number" value="${esc(c.archiver_timeout_seconds)}"></div>
+            <div class="fg"><label>${this._t("Tagebuch nach Inaktivität (s)", "Archive after idle (s)")}</label><input id="cc-idle_archive_seconds" type="number" value="${esc(c.idle_archive_seconds)}"></div>
+            <div class="fg"><label>${this._t("Prüfintervall (s)", "Check interval (s)")}</label><input id="cc-idle_check_interval" type="number" value="${esc(c.idle_check_interval)}"></div>
+            <div class="fg"><label>${this._t("Archivar LLM-Timeout (s)", "Archiver LLM timeout (s)")}</label><input id="cc-archiver_timeout_seconds" type="number" value="${esc(c.archiver_timeout_seconds)}"></div>
             <div class="fg">
-              <label>Sleep-Modus</label>
+              <label>${this._t("Sleep-Modus", "Sleep mode")}</label>
               <select id="cc-sleep_mode">
-                <option value="shutdown" ${c.sleep_mode === "shutdown" ? "selected" : ""}>shutdown (Herunterfahren)</option>
-                <option value="hibernate" ${c.sleep_mode === "hibernate" ? "selected" : ""}>hibernate (Ruhezustand)</option>
-                <option value="suspend" ${c.sleep_mode === "suspend" ? "selected" : ""}>suspend (Standby Session 0)</option>
+                <option value="shutdown" ${c.sleep_mode === "shutdown" ? "selected" : ""}>shutdown (${this._t("Herunterfahren", "Power off")})</option>
+                <option value="hibernate" ${c.sleep_mode === "hibernate" ? "selected" : ""}>hibernate (${this._t("Ruhezustand", "Hibernate")})</option>
+                <option value="suspend" ${c.sleep_mode === "suspend" ? "selected" : ""}>suspend (${this._t("Standby Session 0", "Standby")})</option>
               </select>
             </div>
-            <div class="fg"><label>Hauptsprecher (Admin)</label><input id="cc-primary_speaker" value="${esc(c.primary_speaker)}"></div>
-            <div class="fg"><label>Gast-Sprecher</label><input id="cc-guest_speaker" value="${esc(c.guest_speaker)}"></div>
-            <div class="fg full"><label>Flüchtige Präfixe (je Zeile / Komma)</label><textarea id="cc-ephemeral_prefixes" style="min-height:54px;">${esc((c.ephemeral_prefixes || []).join("\n"))}</textarea></div>
+            <div class="fg"><label>${this._t("Hauptsprecher (Admin)", "Primary speaker (Admin)")}</label><input id="cc-primary_speaker" value="${esc(c.primary_speaker)}"></div>
+            <div class="fg"><label>${this._t("Gast-Sprecher", "Guest speaker")}</label><input id="cc-guest_speaker" value="${esc(c.guest_speaker)}"></div>
+            <div class="fg full"><label>${this._t("Flüchtige Präfixe (je Zeile / Komma)", "Ephemeral prefixes (per line / comma)")}</label><textarea id="cc-ephemeral_prefixes" style="min-height:54px;">${esc((c.ephemeral_prefixes || []).join("\n"))}</textarea></div>
           </div>
         </div>
 
         <div class="card wide">
-          <h2>Server &amp; Datenbank-Pfade (Neustart erforderlich)</h2>
+          <h2>${this._t("Server & Datenbank-Pfade (Neustart erforderlich)", "Server & Database Paths (restart required)")}</h2>
           <div class="form-grid">
             <div class="fg"><label>Bind-Host</label><input id="cc-server_host" class="mono" value="${esc(c.server_host)}"></div>
-            <div class="fg"><label>Server-Port</label><input id="cc-server_port" type="number" value="${esc(c.server_port)}"></div>
-            <div class="fg"><label>ChromaDB Pfad</label><input id="cc-chroma_path" class="mono" value="${esc(c.chroma_path)}"></div>
+            <div class="fg"><label>${this._t("Server-Port", "Server port")}</label><input id="cc-server_port" type="number" value="${esc(c.server_port)}"></div>
+            <div class="fg"><label>${this._t("ChromaDB Pfad", "ChromaDB path")}</label><input id="cc-chroma_path" class="mono" value="${esc(c.chroma_path)}"></div>
             <div class="fg"><label>ChromaDB Collection</label><input id="cc-chroma_collection" class="mono" value="${esc(c.chroma_collection)}"></div>
-            <div class="fg"><label>KùzuDB Pfad</label><input id="cc-kuzu_path" class="mono" value="${esc(c.kuzu_path)}"></div>
-            <div class="fg"><label>SQLite Buffer-Datei</label><input id="cc-db_name" class="mono" value="${esc(c.db_name)}"></div>
+            <div class="fg"><label>${this._t("KùzuDB Pfad", "KùzuDB path")}</label><input id="cc-kuzu_path" class="mono" value="${esc(c.kuzu_path)}"></div>
+            <div class="fg"><label>${this._t("SQLite Buffer-Datei", "SQLite buffer file")}</label><input id="cc-db_name" class="mono" value="${esc(c.db_name)}"></div>
           </div>
           <div class="row" style="justify-content:flex-end; margin-top:14px;">
-            <button class="btn" data-act="core-cfg-save">AI Core Konfiguration live speichern</button>
+            <button class="btn" data-act="core-cfg-save">${this._t("AI Core Konfiguration live speichern", "Save AI Core configuration live")}</button>
           </div>
         </div>
       </div>`;
@@ -1530,15 +1563,18 @@ class AIStudioPanel extends HTMLElement {
 
   _viewAICorePrompt() {
     const c = this._coreConfig;
-    if (!c) return `<div class="loading">Lade Archivar-Prompt…</div>`;
+    if (!c) return `<div class="loading">${this._t("Lade Archivar-Prompt…", "Loading archiver prompt…")}</div>`;
     return `<div class="card">
-      <h2>Archivar-Prompt (Tagebuch &amp; Fakten-Extraktion)</h2>
-      <div class="sub">Klicke auf einen Platzhalter zum Einfügen. Änderungen greifen sofort für den nächsten Archivar-Lauf.</div>
+      <h2>${this._t("Archivar-Prompt (Tagebuch & Fakten-Extraktion)", "Archiver Prompt (Diary & Fact Extraction)")}</h2>
+      <div class="sub">${this._t(
+        "Klicke auf einen Platzhalter zum Einfügen. Änderungen greifen sofort für den nächsten Archivar-Lauf.",
+        "Click any placeholder to insert it. Changes apply immediately on the next archiver run."
+      )}</div>
       <div class="chips" id="cc-prompt-chips" style="margin-bottom:10px;">${this._promptChipsHtml(c.archiver_prompt || "")}</div>
       <textarea id="cc-archiver_prompt" style="min-height:420px;">${esc(c.archiver_prompt || "")}</textarea>
       <div class="row wrap" style="justify-content:flex-end; margin-top:12px;">
-        <button class="btn danger sm" data-act="core-prompt-reset">Auf Standard zurücksetzen</button>
-        <button class="btn" data-act="core-prompt-save">Prompt speichern</button>
+        <button class="btn danger sm" data-act="core-prompt-reset">${this._t("Auf Standard zurücksetzen", "Reset to default")}</button>
+        <button class="btn" data-act="core-prompt-save">${this._t("Prompt speichern", "Save prompt")}</button>
       </div>
     </div>`;
   }
@@ -1553,22 +1589,22 @@ class AIStudioPanel extends HTMLElement {
   _viewAICoreSecurity() {
     const c = this._coreConfig;
     const sec = this._coreSecrets || {};
-    if (!c) return `<div class="loading">Lade Sicherheitseinstellungen…</div>`;
+    if (!c) return `<div class="loading">${this._t("Lade Sicherheitseinstellungen…", "Loading security settings…")}</div>`;
     const ha = sec.HA_TOKEN || {};
     const adm = sec.ADMIN_API_KEY || {};
 
     return `
       <div class="cols-3">
         <div class="card">
-          <h2>Endpunkt-Schutz</h2>
-          <div class="sub">Bearer-Schutz direkt auf AI Core umschalten.</div>
+          <h2>${this._t("Endpunkt-Schutz", "Endpoint Protection")}</h2>
+          <div class="sub">${this._t("Bearer-Schutz direkt auf AI Core umschalten.", "Toggle Bearer authentication per endpoint on AI Core.")}</div>
           <div class="list">
             ${[
-              ["protect_sleep", "POST /sleep", "Herunterfahren / Standby absichern"],
-              ["protect_wake", "POST /wake", "Aufwach-Signal absichern"],
-              ["protect_chat", "POST /v1/chat/completions", "Schützt auch /api/chat"],
-              ["protect_tts", "POST /v1/audio/speech", "Qwen TTS Proxy & /v1/voices"],
-              ["protect_models", "GET /v1/models & /api/tags", "Modell-Discovery absichern"],
+              ["protect_sleep", "POST /sleep", this._t("Herunterfahren / Standby absichern", "Protect shutdown / standby")],
+              ["protect_wake", "POST /wake", this._t("Aufwach-Signal absichern", "Protect wake signal")],
+              ["protect_chat", "POST /v1/chat/completions", this._t("Schützt auch /api/chat", "Also protects /api/chat")],
+              ["protect_tts", "POST /v1/audio/speech", this._t("TTS Proxy & /v1/voices", "TTS proxy & /v1/voices")],
+              ["protect_models", "GET /v1/models & /api/tags", this._t("Modell-Discovery absichern", "Protect model discovery")],
             ]
               .map(
                 ([k, t, d]) => `
@@ -1583,59 +1619,62 @@ class AIStudioPanel extends HTMLElement {
 
         <div class="card">
           <h2>Secrets Manager (AI Core)</h2>
-          <div class="sub">Write-Only in <code>.secrets.env</code>. Bei Key-Rotation synchronisiert Home Assistant den neuen Key automatisch.</div>
+          <div class="sub">${this._t(
+            "Write-Only in .secrets.env. Bei Key-Rotation synchronisiert Home Assistant den neuen Key automatisch.",
+            "Write-only in .secrets.env. Rotating the key automatically syncs it back into Home Assistant."
+          )}</div>
           <div class="fg" style="margin-bottom:12px;">
-            <label><span>HA_TOKEN</span><span class="mono" style="color:${ha.configured ? "var(--lime)" : "var(--amber)"}">${esc(ha.configured ? ha.masked : "nicht gesetzt")}</span></label>
+            <label><span>HA_TOKEN</span><span class="mono" style="color:${ha.configured ? "var(--lime)" : "var(--amber)"}">${esc(ha.configured ? ha.masked : this._t("nicht gesetzt", "not set"))}</span></label>
             <div class="row">
-              <input id="cs-ha-token" type="password" placeholder="Neuen HA-Token setzen…">
-              <button class="btn sm" data-act="core-secret-set" data-key="HA_TOKEN">Setzen</button>
+              <input id="cs-ha-token" type="password" placeholder="${this._t("Neuen HA-Token setzen…", "Set new HA token…")}">
+              <button class="btn sm" data-act="core-secret-set" data-key="HA_TOKEN">${this._t("Setzen", "Set")}</button>
             </div>
           </div>
           <div class="fg" style="margin-bottom:12px;">
-            <label><span>ADMIN_API_KEY</span><span class="mono" style="color:var(--cyan)">${esc(adm.configured ? adm.masked : "nicht gesetzt")}</span></label>
+            <label><span>ADMIN_API_KEY</span><span class="mono" style="color:var(--cyan)">${esc(adm.configured ? adm.masked : this._t("nicht gesetzt", "not set"))}</span></label>
             <div class="row">
-              <input id="cs-admin-key" type="password" placeholder="Eigenen Key (min. 16 Zeichen)…">
-              <button class="btn ghost sm" data-act="core-secret-set" data-key="ADMIN_API_KEY">Setzen</button>
+              <input id="cs-admin-key" type="password" placeholder="${this._t("Eigenen Key (min. 16 Zeichen)…", "Custom key (min. 16 chars)…")}">
+              <button class="btn ghost sm" data-act="core-secret-set" data-key="ADMIN_API_KEY">${this._t("Setzen", "Set")}</button>
             </div>
           </div>
-          <button class="btn mag" style="width:100%;" data-act="core-secret-rotate">ADMIN_API_KEY rotieren (Auto-Sync)</button>
-          ${this._rotatedKey ? `<div class="notice cyan" style="margin-top:10px;"><b>Neuer Key (automatisch in HA gespeichert):</b><br><code class="mono" style="word-break:break-all;">${esc(this._rotatedKey)}</code></div>` : ""}
+          <button class="btn mag" style="width:100%;" data-act="core-secret-rotate">${this._t("ADMIN_API_KEY rotieren (Auto-Sync)", "Rotate ADMIN_API_KEY (Auto-Sync)")}</button>
+          ${this._rotatedKey ? `<div class="notice cyan" style="margin-top:10px;"><b>${this._t("Neuer Key (automatisch in HA gespeichert):", "New key (auto-synced to HA):")}</b><br><code class="mono" style="word-break:break-all;">${esc(this._rotatedKey)}</code></div>` : ""}
         </div>
 
         <div class="card">
-          <h2>Netzwerk, IP-Whitelist &amp; CORS</h2>
+          <h2>${this._t("Netzwerk, IP-Whitelist & CORS", "Network, IP Whitelist & CORS")}</h2>
           <div class="trow" style="margin-bottom:10px;">
-            <div><div class="tt">IP-Whitelist aktiv</div><div class="td">Blockiert fremde IPs auf AI Core</div></div>
+            <div><div class="tt">${this._t("IP-Whitelist aktiv", "IP whitelist enabled")}</div><div class="td">${this._t("Blockiert fremde IPs auf AI Core", "Blocks unlisted IPs on AI Core")}</div></div>
             <label class="switch"><input id="cs-ip_whitelist_enabled" type="checkbox" ${c.ip_whitelist_enabled ? "checked" : ""}><i></i></label>
           </div>
-          <div class="fg" style="margin-bottom:8px;"><label>Erlaubte IPs / Netze</label><textarea id="cs-ip_whitelist" style="min-height:54px;">${esc((c.ip_whitelist || []).join("\n"))}</textarea></div>
-          <div class="fg" style="margin-bottom:8px;"><label>Vertraute Proxys</label><textarea id="cs-trusted_proxies" style="min-height:48px;">${esc((c.trusted_proxies || []).join("\n"))}</textarea></div>
+          <div class="fg" style="margin-bottom:8px;"><label>${this._t("Erlaubte IPs / Netze", "Allowed IPs / CIDRs")}</label><textarea id="cs-ip_whitelist" style="min-height:54px;">${esc((c.ip_whitelist || []).join("\n"))}</textarea></div>
+          <div class="fg" style="margin-bottom:8px;"><label>${this._t("Vertraute Proxys", "Trusted proxies")}</label><textarea id="cs-trusted_proxies" style="min-height:48px;">${esc((c.trusted_proxies || []).join("\n"))}</textarea></div>
           <div class="fg" style="margin-bottom:12px;"><label>CORS Allowed Origins</label><textarea id="cs-allowed_origins" style="min-height:48px;">${esc((c.allowed_origins || []).join("\n"))}</textarea></div>
-          <button class="btn" style="width:100%;" data-act="core-sec-save">Sicherheit &amp; Schutz speichern</button>
+          <button class="btn" style="width:100%;" data-act="core-sec-save">${this._t("Sicherheit & Schutz speichern", "Save security settings")}</button>
         </div>
       </div>
 
       <div class="card">
         <div class="row wrap" style="justify-content:space-between; margin-bottom:8px;">
           <h2 style="margin:0; flex:1;">AI Core Manifest</h2>
-          <button class="btn ghost sm" data-act="core-manifest">Manifest abrufen</button>
+          <button class="btn ghost sm" data-act="core-manifest">${this._t("Manifest abrufen", "Fetch manifest")}</button>
         </div>
-        ${this._coreManifest ? `<pre class="manifest">${esc(JSON.stringify(this._coreManifest, null, 2))}</pre>` : `<div class="small">Klicke auf „Manifest abrufen“, um die Capabilities deines AI-Core-Endpunkts anzuzeigen.</div>`}
+        ${this._coreManifest ? `<pre class="manifest">${esc(JSON.stringify(this._coreManifest, null, 2))}</pre>` : `<div class="small">${this._t("Klicke auf „Manifest abrufen“, um die Capabilities deines AI-Core-Endpunkts anzuzeigen.", "Click 'Fetch manifest' to inspect your AI Core endpoint capabilities.")}</div>`}
       </div>`;
   }
 
   _viewAICoreLogs() {
     return `<div class="card">
       <div class="row wrap" style="justify-content:space-between; margin-bottom:10px;">
-        <h2 style="margin:0; flex:1;">AI Core Live-Protokoll</h2>
+        <h2 style="margin:0; flex:1;">${this._t("AI Core Live-Protokoll", "AI Core Live Logs")}</h2>
         <select id="cc-log-level" style="width:auto;">
-          <option value="ALL" ${this._logLevel === "ALL" ? "selected" : ""}>Alle Level</option>
+          <option value="ALL" ${this._logLevel === "ALL" ? "selected" : ""}>${this._t("Alle Level", "All levels")}</option>
           <option value="INFO" ${this._logLevel === "INFO" ? "selected" : ""}>INFO</option>
           <option value="WARN" ${this._logLevel === "WARN" ? "selected" : ""}>WARN</option>
           <option value="ERROR" ${this._logLevel === "ERROR" ? "selected" : ""}>ERROR</option>
         </select>
-        <input id="cc-log-search" type="search" placeholder="Logs filtern…" value="${esc(this._logFilter)}" style="width:200px;">
-        <button class="btn ghost sm" data-act="core-logs-refresh">Aktualisieren</button>
+        <input id="cc-log-search" type="search" placeholder="${this._t("Logs filtern…", "Filter logs…")}" value="${esc(this._logFilter)}" style="width:200px;">
+        <button class="btn ghost sm" data-act="core-logs-refresh">${this._t("Aktualisieren", "Refresh")}</button>
       </div>
       <div class="logbox" id="cc-log-box">${this._coreLogsHtml()}</div>
     </div>`;
@@ -1648,7 +1687,7 @@ class AIStudioPanel extends HTMLElement {
       if (q && !`${e.tag} ${e.message} ${e.ts}`.toLowerCase().includes(q)) return false;
       return true;
     });
-    if (!list.length) return `<div class="empty">Keine passenden Log-Einträge.</div>`;
+    if (!list.length) return `<div class="empty">${this._t("Keine passenden Log-Einträge.", "No matching log entries.")}</div>`;
     return list
       .map(
         (e) => `<div class="lline ${esc(e.level)}">
@@ -1672,11 +1711,14 @@ class AIStudioPanel extends HTMLElement {
   _viewModel() {
     return `<div class="cols">
       ${this._sectionCard("provider", {
-        title: "Modell-Server (Provider)",
-        sub: "OpenAI-kompatibler Endpunkt (Ollama, AI Core :8001/v1, LM Studio, llama.cpp…).",
+        title: this._t("Modell-Server (Provider)", "Model server (Provider)"),
+        sub: this._t(
+          "OpenAI-kompatibler Endpunkt (Ollama, AI Core :8001/v1, LM Studio, llama.cpp…).",
+          "Any OpenAI-compatible endpoint (Ollama, AI Core :8001/v1, LM Studio, llama.cpp…)."
+        ),
       })}
       ${this._sectionCard("llm_settings", {
-        title: "Modell-Tuning & Antwortverhalten",
+        title: this._t("Modell-Tuning & Antwortverhalten", "Model tuning & response behavior"),
       })}
     </div>`;
   }
@@ -1686,10 +1728,10 @@ class AIStudioPanel extends HTMLElement {
   _viewDialog() {
     return `<div class="cols">
       ${this._sectionCard("vision_audio", {
-        title: "Sprache, Kamera-Vision & Audio",
+        title: this._t("Sprache, Kamera-Vision & Audio", "Voice, camera vision & audio"),
       })}
       ${this._sectionCard("system_fallback", {
-        title: "System, Offline-Fallback & Standort",
+        title: this._t("System, Offline-Fallback & Standort", "System, offline fallback & location"),
       })}
     </div>`;
   }
@@ -1698,8 +1740,10 @@ class AIStudioPanel extends HTMLElement {
 
   _viewVoice() {
     const v = this._voice;
-    const settings = this._sectionCard("voice", { title: "Stimmerkennung (TitaNet-small)" });
-    if (!v) return `<div class="cols">${settings}<div class="card"><div class="loading">Scanne Stimmen…</div></div></div>`;
+    const settings = this._sectionCard("voice", {
+      title: this._t("Stimmerkennung (TitaNet-small)", "Voice recognition (TitaNet-small)"),
+    });
+    if (!v) return `<div class="cols">${settings}<div class="card"><div class="loading">${this._t("Scanne Stimmen…", "Scanning voices…")}</div></div></div>`;
 
     const sats = v.satellites || [];
     const people = (v.people || [])
@@ -1710,50 +1754,53 @@ class AIStudioPanel extends HTMLElement {
             <div class="avatar ${p.samples ? "" : "off"}">${esc((p.name || "?").trim().charAt(0).toUpperCase())}</div>
             <div>
               <div style="font-weight:700">${esc(p.name)}</div>
-              <div class="small">${p.samples ? `${p.samples} Samples` : "nicht eingelernt"}</div>
+              <div class="small">${p.samples ? `${p.samples} ${this._t("Samples", "samples")}` : this._t("nicht eingelernt", "not enrolled")}</div>
             </div>
           </div>
           ${p.rooms.length ? `<div class="bars">${p.rooms.map((r) => `<div class="bar" style="grid-template-columns:1fr 70px 26px"><em>${esc(r.room)}</em><div class="track"><div class="fill" style="width:${Math.min(100, r.samples * 10)}%"></div></div><span>${r.samples}</span></div>`).join("")}</div>` : ""}
           ${enrolling
             ? `<select data-act="enrollsat">${sats.map((s) => `<option value="${esc(s.device_id)}">${esc(s.name)}</option>`).join("")}</select>
-               <div class="row"><button class="btn sm" data-act="enrollgo" data-p="${esc(p.id)}">Auf Satellit starten</button><button class="btn ghost sm" data-act="enrollcancel">Abbrechen</button></div>`
-            : `<div class="row">${v.enabled && sats.length ? `<button class="btn sm" data-act="enroll" data-p="${esc(p.id)}">${p.samples ? "Samples ergänzen" : "Einlernen"}</button>` : ""}
-               ${p.samples ? `<button class="btn danger sm" data-act="voicedel" data-p="${esc(p.id)}" data-n="${esc(p.name)}">Löschen</button>` : ""}</div>`}
+               <div class="row"><button class="btn sm" data-act="enrollgo" data-p="${esc(p.id)}">${this._t("Auf Satellit starten", "Start on satellite")}</button><button class="btn ghost sm" data-act="enrollcancel">${this._t("Abbrechen", "Cancel")}</button></div>`
+            : `<div class="row">${v.enabled && sats.length ? `<button class="btn sm" data-act="enroll" data-p="${esc(p.id)}">${p.samples ? this._t("Samples ergänzen", "Add samples") : this._t("Einlernen", "Enroll")}</button>` : ""}
+               ${p.samples ? `<button class="btn danger sm" data-act="voicedel" data-p="${esc(p.id)}" data-n="${esc(p.name)}">${this._t("Löschen", "Delete")}</button>` : ""}</div>`}
         </div>`;
       })
       .join("");
 
     const notes = [];
-    if (!v.enabled) notes.push("Stimmerkennung ist aus. Oben aktivieren und speichern, um Stimmen einzulernen.");
-    if (v.error) notes.push(`Modell-Fehler: ${v.error}`);
-    if ((v.pipelines_pending || []).length) notes.push(`Pipelines noch nicht verknüpft: ${v.pipelines_pending.join(", ")}`);
-    if ((v.rooms_without_samples || []).length) notes.push(`Zusätzliche Samples empfohlen für: ${v.rooms_without_samples.join(", ")}`);
+    if (!v.enabled) notes.push(this._t("Stimmerkennung ist aus. Oben aktivieren und speichern, um Stimmen einzulernen.", "Voice recognition is off. Turn it on above and save to enroll voices."));
+    if (v.error) notes.push(`${this._t("Modell-Fehler", "Model unavailable")}: ${v.error}`);
+    if ((v.pipelines_pending || []).length) notes.push(`${this._t("Pipelines noch nicht verknüpft", "Pipelines not yet linked")}: ${v.pipelines_pending.join(", ")}`);
+    if ((v.rooms_without_samples || []).length) notes.push(`${this._t("Zusätzliche Samples empfohlen für", "More samples recommended for")}: ${v.rooms_without_samples.join(", ")}`);
 
     return `<div class="cols">
       ${settings}
       <div class="card">
-        <h2>Status &amp; Satelliten</h2>
-        <div class="sub">Beim Einlernen stellt der gewählte Satellit kurze Fragen — einfach in normaler Stimme antworten.</div>
+        <h2>${this._t("Status & Satelliten", "Status & Satellites")}</h2>
+        <div class="sub">${this._t(
+          "Beim Einlernen stellt der gewählte Satellit kurze Fragen — einfach in normaler Stimme antworten.",
+          "Enrolling makes the chosen satellite ask a few short questions — answer in your normal voice."
+        )}</div>
         ${notes.length
           ? `<div class="list">${notes.map((n) => `<div class="item"><span class="chip a">!</span><div class="grow small">${esc(n)}</div></div>`).join("")}</div>`
-          : `<div class="chips"><span class="chip g">● Pipelines aktiv</span><span class="chip v">${sats.length} Satelliten</span></div>`}
+          : `<div class="chips"><span class="chip g">● ${this._t("Pipelines aktiv", "Pipelines linked")}</span><span class="chip v">${sats.length} ${this._t("Satelliten", "satellites")}</span></div>`}
       </div>
-      <div class="card wide"><h2>Personen</h2><div class="people">${people || `<div class="empty">Keine Personen-Entitäten in Home Assistant</div>`}</div></div>
+      <div class="card wide"><h2>${this._t("Personen", "People")}</h2><div class="people">${people || `<div class="empty">${this._t("Keine Personen-Entitäten in Home Assistant", "No person entities in Home Assistant")}</div>`}</div></div>
     </div>`;
   }
 
-  // ── VIEW 6: MEMORY (AI Core + AI Plugin vereint) ───────────────────────
+  // ── VIEW 6: MEMORY (AI Core + AI Plugin unified) ───────────────────────
 
   _viewMemory() {
     const coreOn = this._coreEnabled();
     const tabs = `
       <div class="subtabs">
         ${coreOn ? `
-          <button class="subtab ${this._memSub === "core_buffer" ? "on" : ""}" data-memsub="core_buffer">AI Core · Kurzzeit-Buffer</button>
-          <button class="subtab ${this._memSub === "core_diary" ? "on" : ""}" data-memsub="core_diary">AI Core · Tagebuch (ChromaDB)</button>
-          <button class="subtab ${this._memSub === "core_graph" ? "on" : ""}" data-memsub="core_graph">AI Core · Fakten-Graph (KùzuDB)</button>
+          <button class="subtab ${this._memSub === "core_buffer" ? "on" : ""}" data-memsub="core_buffer">${this._t("AI Core · Kurzzeit-Buffer", "AI Core · Short-term Buffer")}</button>
+          <button class="subtab ${this._memSub === "core_diary" ? "on" : ""}" data-memsub="core_diary">${this._t("AI Core · Tagebuch (ChromaDB)", "AI Core · Diary (ChromaDB)")}</button>
+          <button class="subtab ${this._memSub === "core_graph" ? "on" : ""}" data-memsub="core_graph">${this._t("AI Core · Fakten-Graph (KùzuDB)", "AI Core · Knowledge Graph (KùzuDB)")}</button>
         ` : ""}
-        <button class="subtab ${this._memSub === "plugin" ? "on" : ""}" data-memsub="plugin">AI Plugin · Fakten, Tagebuch &amp; Alarme</button>
+        <button class="subtab ${this._memSub === "plugin" ? "on" : ""}" data-memsub="plugin">${this._t("AI Plugin · Fakten, Tagebuch & Alarme", "AI Plugin · Facts, Diary & Alarms")}</button>
       </div>`;
 
     if (this._memSub === "plugin") {
@@ -1761,31 +1808,34 @@ class AIStudioPanel extends HTMLElement {
     }
 
     if (!this._coreStatus?.online) {
-      return `${tabs}<div class="card"><h2>AI Core offline</h2><div class="notice amber">${esc(this._coreStatus?.error || "AI Core ist nicht erreichbar.")}</div></div>`;
+      return `${tabs}<div class="card"><h2>AI Core offline</h2><div class="notice amber">${esc(this._coreStatus?.error || this._t("AI Core ist nicht erreichbar.", "AI Core is unreachable."))}</div></div>`;
     }
 
-    const countText = this._coreMemData === null ? "Lade…" : `${this._coreMemData.total || 0} Einträge`;
+    const countText =
+      this._coreMemData === null
+        ? this._t("Lade…", "Loading…")
+        : `${this._coreMemData.total || 0} ${this._t("Einträge", "entries")}`;
 
     return `${tabs}
       <div class="card">
         <div class="row wrap" style="justify-content:space-between; margin-bottom:10px;">
-          <input id="cm-search" type="search" placeholder="Durchsuchen…" value="${esc(this._coreMemSearch)}" style="flex:1; min-width:200px;">
+          <input id="cm-search" type="search" placeholder="${this._t("Durchsuchen…", "Search…")}" value="${esc(this._coreMemSearch)}" style="flex:1; min-width:200px;">
           ${this._memSub === "core_buffer" ? `
             <select id="cm-buf-filter" style="width:auto;">
-              <option value="all" ${this._coreBufFilter === "all" ? "selected" : ""}>Alle Nachrichten</option>
-              <option value="0" ${this._coreBufFilter === "0" ? "selected" : ""}>Nur offene (🕒)</option>
-              <option value="1" ${this._coreBufFilter === "1" ? "selected" : ""}>Nur archivierte (✅)</option>
+              <option value="all" ${this._coreBufFilter === "all" ? "selected" : ""}>${this._t("Alle Nachrichten", "All messages")}</option>
+              <option value="0" ${this._coreBufFilter === "0" ? "selected" : ""}>${this._t("Nur offene (🕒)", "Pending only (🕒)")}</option>
+              <option value="1" ${this._coreBufFilter === "1" ? "selected" : ""}>${this._t("Nur archivierte (✅)", "Archived only (✅)")}</option>
             </select>` : ""}
           <span class="chip" id="cm-count">${countText}</span>
-          <button class="btn ghost sm" data-act="cm-refresh">Aktualisieren</button>
+          <button class="btn ghost sm" data-act="cm-refresh">${this._t("Aktualisieren", "Refresh")}</button>
         </div>
 
         ${this._memSub === "core_graph" ? `
           <div class="row wrap" style="margin-bottom:10px;">
-            <input id="cm-g-subj" placeholder="Subjekt (z. B. Papa)" style="flex:1; min-width:130px;">
-            <input id="cm-g-rel" placeholder="Beziehung (z. B. MAG_MUSIK)" style="flex:1; min-width:150px;">
-            <input id="cm-g-obj" placeholder="Objekt (z. B. Techno)" style="flex:1; min-width:150px;">
-            <button class="btn sm" data-act="cm-g-add">Fakt hinzufügen</button>
+            <input id="cm-g-subj" placeholder="${this._t("Subjekt (z. B. Alex)", "Subject (e.g. Alex)")}" style="flex:1; min-width:130px;">
+            <input id="cm-g-rel" placeholder="${this._t("Beziehung (z. B. MAG_MUSIK)", "Relationship (e.g. LIKES_MUSIC)")}" style="flex:1; min-width:150px;">
+            <input id="cm-g-obj" placeholder="${this._t("Objekt (z. B. Techno)", "Object (e.g. Techno)")}" style="flex:1; min-width:150px;">
+            <button class="btn sm" data-act="cm-g-add">${this._t("Fakt hinzufügen", "Add fact")}</button>
           </div>` : ""}
 
         <div id="cm-list" class="list scroll-list">${this._coreMemListHtml()}</div>
@@ -1794,18 +1844,18 @@ class AIStudioPanel extends HTMLElement {
 
   _coreMemListHtml() {
     if (this._coreMemError) {
-      return `<div class="notice red">Fehler beim Laden: ${esc(this._coreMemError)}</div>`;
+      return `<div class="notice red">${this._t("Fehler beim Laden", "Failed to load")}: ${esc(this._coreMemError)}</div>`;
     }
     if (this._coreMemData === null) {
-      return `<div class="loading">Lade Einträge…</div>`;
+      return `<div class="loading">${this._t("Lade Einträge…", "Loading entries…")}</div>`;
     }
     const items = this._coreMemData.items || [];
-    if (!items.length) return `<div class="empty">Keine Einträge gefunden.</div>`;
+    if (!items.length) return `<div class="empty">${this._t("Keine Einträge gefunden.", "No entries found.")}</div>`;
 
     if (this._memSub === "core_buffer") {
       return items
         .map(
-          (m) => `<div class="item"><div class="grow"><div class="t"><span class="chip ${m.archived ? "g" : "a"}">${m.archived ? "✅ Archiviert" : "🕒 Offen"}</span><b style="color:var(--text);">${esc(m.speaker)}</b><span>#${esc(m.id)} · ${esc(m.timestamp || "")}</span></div><div class="msg">${esc(m.content)}</div></div><div class="row"><button class="btn ghost sm" data-act="cm-buf-tog" data-id="${esc(m.id)}">${m.archived ? "Öffnen" : "Archivieren"}</button><button class="btn danger sm" data-act="cm-buf-del" data-id="${esc(m.id)}">Löschen</button></div></div>`
+          (m) => `<div class="item"><div class="grow"><div class="t"><span class="chip ${m.archived ? "g" : "a"}">${m.archived ? this._t("✅ Archiviert", "✅ Archived") : this._t("🕒 Offen", "🕒 Pending")}</span><b style="color:var(--text);">${esc(m.speaker)}</b><span>#${esc(m.id)} · ${esc(m.timestamp || "")}</span></div><div class="msg">${esc(m.content)}</div></div><div class="row"><button class="btn ghost sm" data-act="cm-buf-tog" data-id="${esc(m.id)}">${m.archived ? this._t("Öffnen", "Reopen") : this._t("Archivieren", "Archive")}</button><button class="btn danger sm" data-act="cm-buf-del" data-id="${esc(m.id)}">${this._t("Löschen", "Delete")}</button></div></div>`
         )
         .join("");
     }
@@ -1815,14 +1865,14 @@ class AIStudioPanel extends HTMLElement {
         .map((d) => {
           const docId = d.id != null ? String(d.id) : "";
           const docText = d.document ?? d.text ?? "";
-          return `<div class="item"><div class="grow"><div class="t"><span>${esc(d.timestamp || "ohne Zeitstempel")}</span>${docId ? `<span>· ID ${esc(docId.slice(0, 10))}</span>` : ""}</div><div class="msg">${esc(docText || "(leerer Eintrag)")}</div></div>${docId ? `<button class="btn danger sm" data-act="cm-diary-del" data-id="${esc(docId)}">Löschen</button>` : ""}</div>`;
+          return `<div class="item"><div class="grow"><div class="t"><span>${esc(d.timestamp || this._t("ohne Zeitstempel", "no timestamp"))}</span>${docId ? `<span>· ID ${esc(docId.slice(0, 10))}</span>` : ""}</div><div class="msg">${esc(docText || this._t("(leerer Eintrag)", "(empty entry)"))}</div></div>${docId ? `<button class="btn danger sm" data-act="cm-diary-del" data-id="${esc(docId)}">${this._t("Löschen", "Delete")}</button>` : ""}</div>`;
         })
         .join("");
     }
 
     return items
       .map(
-        (f) => `<div class="triplet"><div class="tflow"><span class="tnode">${esc(f.subject)}</span><span class="trel">${esc(f.relationship)}</span><span class="tnode">${esc(f.object)}</span></div><button class="btn danger sm" data-act="cm-g-del" data-subj="${esc(f.subject)}" data-rel="${esc(f.relationship)}" data-obj="${esc(f.object)}">Löschen</button></div>`
+        (f) => `<div class="triplet"><div class="tflow"><span class="tnode">${esc(f.subject)}</span><span class="trel">${esc(f.relationship)}</span><span class="tnode">${esc(f.object)}</span></div><button class="btn danger sm" data-act="cm-g-del" data-subj="${esc(f.subject)}" data-rel="${esc(f.relationship)}" data-obj="${esc(f.object)}">${this._t("Löschen", "Delete")}</button></div>`
       )
       .join("");
   }
@@ -1832,15 +1882,20 @@ class AIStudioPanel extends HTMLElement {
     const cnt = this.shadowRoot.getElementById("cm-count");
     if (cnt) {
       cnt.textContent =
-        this._coreMemData === null ? "Lade…" : `${this._coreMemData.total || 0} Einträge`;
+        this._coreMemData === null
+          ? this._t("Lade…", "Loading…")
+          : `${this._coreMemData.total || 0} ${this._t("Einträge", "entries")}`;
     }
     if (list) list.innerHTML = this._coreMemListHtml();
   }
 
   _viewPluginMemory() {
-    const settings = this._sectionCard("memory", { title: "AI Plugin Gedächtnis-Einstellungen" });
+    const isDe = this._isDe();
+    const settings = this._sectionCard("memory", {
+      title: this._t("AI Plugin Gedächtnis-Einstellungen", "AI Plugin Memory Settings"),
+    });
     const m = this._memory;
-    if (!m) return `<div class="cols">${settings}<div class="card"><div class="loading">Lade Plugin-Gedächtnis…</div></div></div>`;
+    if (!m) return `<div class="cols">${settings}<div class="card"><div class="loading">${this._t("Lade Plugin-Gedächtnis…", "Loading plugin memory…")}</div></div></div>`;
 
     const fe = this._factEdit;
     const facts = (m.facts || [])
@@ -1849,8 +1904,8 @@ class AIStudioPanel extends HTMLElement {
         (g) => `<div class="owner">${esc(g.owner)}</div><div class="list">${g.facts
           .map((f, i) =>
             fe && fe.key === g.key && fe.i === i
-              ? `<div class="item"><div class="grow"><textarea id="factedit" rows="2" style="min-height:60px">${esc(f)}</textarea><div class="row" style="margin-top:6px"><button class="btn sm" data-act="factsave" data-key="${esc(g.key)}" data-i="${i}" data-fact="${esc(f)}">Speichern</button><button class="btn ghost sm" data-act="factcancel">Abbrechen</button></div></div></div>`
-              : `<div class="item"><div class="grow msg">${esc(f)}</div><button class="x edit" title="Bearbeiten" data-act="factedit" data-key="${esc(g.key)}" data-i="${i}">✎</button><button class="x" title="Vergessen" data-act="forget" data-key="${esc(g.key)}" data-i="${i}" data-fact="${esc(f)}">×</button></div>`
+              ? `<div class="item"><div class="grow"><textarea id="factedit" rows="2" style="min-height:60px">${esc(f)}</textarea><div class="row" style="margin-top:6px"><button class="btn sm" data-act="factsave" data-key="${esc(g.key)}" data-i="${i}" data-fact="${esc(f)}">${this._t("Speichern", "Save")}</button><button class="btn ghost sm" data-act="factcancel">${this._t("Abbrechen", "Cancel")}</button></div></div></div>`
+              : `<div class="item"><div class="grow msg">${esc(f)}</div><button class="x edit" title="${this._t("Bearbeiten", "Edit")}" data-act="factedit" data-key="${esc(g.key)}" data-i="${i}">✎</button><button class="x" title="${this._t("Vergessen", "Forget")}" data-act="forget" data-key="${esc(g.key)}" data-i="${i}" data-fact="${esc(f)}">×</button></div>`
           )
           .join("")}</div>`
       )
@@ -1860,8 +1915,8 @@ class AIStudioPanel extends HTMLElement {
     const add = owners.length
       ? `<div class="addfact">
           <select id="factowner">${owners.map((o) => `<option value="${esc(o.key)}">${esc(o.owner)}</option>`).join("")}</select>
-          <input id="factnew" placeholder="Neuer Fakt, z. B. trinkt Kaffee schwarz">
-          <button class="btn sm" data-act="factadd">Hinzufügen</button>
+          <input id="factnew" placeholder="${this._t("Neuer Fakt, z. B. trinkt Kaffee schwarz", "New fact, e.g. prefers tea over coffee")}">
+          <button class="btn sm" data-act="factadd">${this._t("Hinzufügen", "Add")}</button>
         </div>`
       : "";
 
@@ -1869,31 +1924,31 @@ class AIStudioPanel extends HTMLElement {
     const diary = (m.diary || [])
       .map((n) =>
         de === n.id
-          ? `<div class="item"><div class="grow"><div class="t">${esc(when(n.time))} · ${esc(n.owner)}</div><textarea id="diaryedit" rows="3" style="min-height:70px">${esc(n.text)}</textarea><div class="row" style="margin-top:6px"><button class="btn sm" data-act="diarysave" data-id="${esc(n.id)}" data-text="${esc(n.text)}">Speichern</button><button class="btn ghost sm" data-act="diarycancel">Abbrechen</button></div></div></div>`
-          : `<div class="item"><div class="grow"><div class="t">${esc(when(n.time))} · ${esc(n.owner)}</div><div class="msg">${esc(n.text)}</div></div><button class="x edit" title="Bearbeiten" data-act="diaryedit" data-id="${esc(n.id)}">✎</button><button class="x" title="Löschen" data-act="diarydel" data-id="${esc(n.id)}">×</button></div>`
+          ? `<div class="item"><div class="grow"><div class="t">${esc(when(n.time, isDe))} · ${esc(n.owner)}</div><textarea id="diaryedit" rows="3" style="min-height:70px">${esc(n.text)}</textarea><div class="row" style="margin-top:6px"><button class="btn sm" data-act="diarysave" data-id="${esc(n.id)}" data-text="${esc(n.text)}">${this._t("Speichern", "Save")}</button><button class="btn ghost sm" data-act="diarycancel">${this._t("Abbrechen", "Cancel")}</button></div></div></div>`
+          : `<div class="item"><div class="grow"><div class="t">${esc(when(n.time, isDe))} · ${esc(n.owner)}</div><div class="msg">${esc(n.text)}</div></div><button class="x edit" title="${this._t("Bearbeiten", "Edit")}" data-act="diaryedit" data-id="${esc(n.id)}">✎</button><button class="x" title="${this._t("Löschen", "Delete")}" data-act="diarydel" data-id="${esc(n.id)}">×</button></div>`
       )
       .join("");
 
     const jobs = (m.scheduled || [])
       .map(
-        (j) => `<div class="item"><span class="chip ${j.kind === "alarm" ? "m" : j.kind === "command" ? "v" : ""}">${esc(j.kind)}</span><div class="grow"><div class="t">${esc(when(j.due))}${j.repeat ? ` · ${esc(j.repeat)}` : ""}${j.device ? ` · ${esc(j.device)}` : ""}${j.person ? ` · ${esc(j.person)}` : ""}</div><div class="msg">${esc(j.text || "")}</div></div><button class="x" title="Abbrechen" data-act="jobdel" data-id="${esc(j.id)}">×</button></div>`
+        (j) => `<div class="item"><span class="chip ${j.kind === "alarm" ? "m" : j.kind === "command" ? "v" : ""}">${esc(j.kind)}</span><div class="grow"><div class="t">${esc(when(j.due, isDe))}${j.repeat ? ` · ${esc(j.repeat)}` : ""}${j.device ? ` · ${esc(j.device)}` : ""}${j.person ? ` · ${esc(j.person)}` : ""}</div><div class="msg">${esc(j.text || "")}</div></div><button class="x" title="${this._t("Abbrechen", "Cancel")}" data-act="jobdel" data-id="${esc(j.id)}">×</button></div>`
       )
       .join("");
 
     return `<div class="cols">
       ${settings}
       <div class="card">
-        <h2>Gespeicherte Fakten (AI Plugin)</h2>
-        <div class="sub">${m.memory_on ? "Fakten pro Person." : "Langzeitgedächtnis ist im Plugin ausgeschaltet (ideal wenn AI Core das Gedächtnis übernimmt)."}</div>
-        ${facts || `<div class="empty">Keine Fakten gespeichert</div>`}${add}
+        <h2>${this._t("Gespeicherte Fakten (AI Plugin)", "Saved Facts (AI Plugin)")}</h2>
+        <div class="sub">${m.memory_on ? this._t("Fakten pro Person.", "Saved facts per person.") : this._t("Langzeitgedächtnis ist im Plugin ausgeschaltet (ideal wenn AI Core das Gedächtnis übernimmt).", "Plugin memory is off (ideal when AI Core manages memory).")}</div>
+        ${facts || `<div class="empty">${this._t("Keine Fakten gespeichert", "Nothing saved")}</div>`}${add}
       </div>
       <div class="card">
-        <h2>Geplante Alarme &amp; Erinnerungen</h2>
-        <div class="list">${jobs || `<div class="empty">Nichts geplant</div>`}</div>
+        <h2>${this._t("Geplante Alarme & Erinnerungen", "Scheduled Alarms & Reminders")}</h2>
+        <div class="list">${jobs || `<div class="empty">${this._t("Nichts geplant", "Nothing scheduled")}</div>`}</div>
       </div>
       <div class="card wide">
-        <h2>Plugin-Tagebuch</h2>
-        <div class="list">${diary || `<div class="empty">Keine Einträge</div>`}</div>
+        <h2>${this._t("Plugin-Tagebuch", "Plugin Diary")}</h2>
+        <div class="list">${diary || `<div class="empty">${this._t("Keine Einträge", "No notes")}</div>`}</div>
       </div>
     </div>`;
   }
@@ -1902,7 +1957,7 @@ class AIStudioPanel extends HTMLElement {
 
   _viewTools() {
     const mcp = this._mcp;
-    let servers = `<div class="loading">Lade MCP-Server…</div>`;
+    let servers = `<div class="loading">${this._t("Lade MCP-Server…", "Probing MCP servers…")}</div>`;
     if (mcp && this._mcpEdit) {
       const rows = this._mcpEdit
         .map((s, pos) => {
@@ -1910,47 +1965,49 @@ class AIStudioPanel extends HTMLElement {
           const stCls = { connected: "g", builtin: "v", connecting: "a", reconnecting: "a", new: "x" }[st.state] || "r";
           const stText =
             st.state === "builtin"
-              ? "eingebaut"
+              ? this._t("eingebaut", "built in")
               : st.state === "connected"
-              ? `verbunden · ${st.tools} Tools`
+              ? `${this._t("verbunden", "linked")} · ${st.tools} ${st.tools === 1 ? "tool" : "tools"}`
               : st.state;
           const head = `<div class="top">
             <span class="chip ${s.transport === "stdio" ? "v" : ""}">${esc(s.transport)}</span>
             <div class="grow">${esc(s.transport === "stdio" ? [s.command, ...(s.args || [])].join(" ") : s.url)}</div>
             <span class="chip ${stCls}">${esc(stText)}</span>
-            <button class="x" title="Entfernen" data-act="mcprm" data-pos="${pos}">×</button>
+            <button class="x" title="${this._t("Entfernen", "Remove")}" data-act="mcprm" data-pos="${pos}">×</button>
           </div>`;
-          const own = s.own_ha ? `<div class="small">Home Assistants eigene Tools sind bereits eingebaut — dieser Server wird übersprungen.</div>` : "";
+          const own = s.own_ha
+            ? `<div class="small">${this._t("Home Assistants eigene Tools sind bereits eingebaut — dieser Server wird übersprungen.", "Home Assistant's own tools are built in — this server is skipped.")}</div>`
+            : "";
           if (s.transport === "stdio") {
             return `<div class="server">${head}${own}
-              <div class="row"><input data-mcp="${pos}" data-mf="command" value="${esc(s.command)}" placeholder="Befehl"><input data-mcp="${pos}" data-mf="args" value="${esc((s.args || []).join(" "))}" placeholder="Argumente"></div>
-              ${(s.env || []).map((e, j) => `<div class="envrow"><input data-mcp="${pos}" data-env="${j}" data-ef="name" value="${esc(e.name)}" placeholder="ENV_NAME"><input type="password" autocomplete="new-password" data-mcp="${pos}" data-env="${j}" data-ef="value" value="${esc(e.value || "")}" placeholder="${e.is_set ? "•••• gespeichert" : "Wert"}"><button class="x" data-act="envrm" data-pos="${pos}" data-j="${j}">×</button></div>`).join("")}
-              <div><button class="btn ghost sm" data-act="envadd" data-pos="${pos}">+ Variable</button></div></div>`;
+              <div class="row"><input data-mcp="${pos}" data-mf="command" value="${esc(s.command)}" placeholder="${this._t("Befehl", "command")}"><input data-mcp="${pos}" data-mf="args" value="${esc((s.args || []).join(" "))}" placeholder="${this._t("Argumente", "arguments")}"></div>
+              ${(s.env || []).map((e, j) => `<div class="envrow"><input data-mcp="${pos}" data-env="${j}" data-ef="name" value="${esc(e.name)}" placeholder="ENV_NAME"><input type="password" autocomplete="new-password" data-mcp="${pos}" data-env="${j}" data-ef="value" value="${esc(e.value || "")}" placeholder="${e.is_set ? this._t("•••• gespeichert", "•••• stored") : this._t("Wert", "value")}"><button class="x" data-act="envrm" data-pos="${pos}" data-j="${j}">×</button></div>`).join("")}
+              <div><button class="btn ghost sm" data-act="envadd" data-pos="${pos}">+ ${this._t("Variable", "Variable")}</button></div></div>`;
           }
           return `<div class="server">${head}${own}
-            <div class="row"><input type="url" data-mcp="${pos}" data-mf="url" value="${esc(s.url)}" placeholder="https://…/mcp"><input type="password" autocomplete="new-password" data-mcp="${pos}" data-mf="token" value="${esc(s.token || "")}" placeholder="${s.token_set ? "•••• Token gespeichert" : "Bearer-Token (optional)"}"></div></div>`;
+            <div class="row"><input type="url" data-mcp="${pos}" data-mf="url" value="${esc(s.url)}" placeholder="https://…/mcp"><input type="password" autocomplete="new-password" data-mcp="${pos}" data-mf="token" value="${esc(s.token || "")}" placeholder="${s.token_set ? this._t("•••• Token gespeichert", "•••• token stored") : this._t("Bearer-Token (optional)", "bearer token (optional)")}"></div></div>`;
         })
         .join("");
 
       const presets = (mcp.presets || []).map((p) => `<option value="${esc(p.key)}">${esc(p.label)}</option>`).join("");
       const preset = this._presetPick ? (mcp.presets || []).find((p) => p.key === this._presetPick) : null;
-      servers = `<div class="list" style="gap:10px;">${rows || `<div class="empty">Keine MCP-Server konfiguriert</div>`}</div>
+      servers = `<div class="list" style="gap:10px;">${rows || `<div class="empty">${this._t("Keine MCP-Server konfiguriert", "No MCP servers configured")}</div>`}</div>
         <div class="row wrap" style="margin-top:12px;">
-          <select data-act="presetpick" style="flex:1 1 260px;"><option value="">+ Beliebten MCP-Server hinzufügen…</option>${presets}</select>
+          <select data-act="presetpick" style="flex:1 1 260px;"><option value="">+ ${this._t("Beliebten MCP-Server hinzufügen…", "Add a popular MCP server…")}</option>${presets}</select>
           <button class="btn ghost sm" data-act="mcpadd" data-t="http">+ HTTP</button>
           <button class="btn ghost sm" data-act="mcpadd" data-t="stdio">+ stdio</button>
         </div>
-        ${preset && preset.needs_value ? `<div class="row" style="margin-top:10px;"><input id="presetval" placeholder="${esc(preset.placeholder || preset.value_label || "")}"><button class="btn sm" data-act="presetadd">Hinzufügen</button></div>` : ""}
+        ${preset && preset.needs_value ? `<div class="row" style="margin-top:10px;"><input id="presetval" placeholder="${esc(preset.placeholder || preset.value_label || "")}"><button class="btn sm" data-act="presetadd">${this._t("Hinzufügen", "Add")}</button></div>` : ""}
         ${this._mcpErrors?.length ? `<div class="list" style="margin-top:10px;">${this._mcpErrors.map((e) => `<div class="item"><span class="chip r">✕</span><div class="grow small">Server ${e.index + 1}: ${esc(e.field)} — ${esc(e.error.replace(/_/g, " "))}</div></div>`).join("")}</div>` : ""}`;
     }
 
     return `<div class="cols">
-      ${this._sectionCard("tools", { title: "Eingebaute Tools & To-Do-Injektor" })}
-      ${this._sectionCard("web_search", { title: "Websuche" })}
-      ${this._sectionCard("admin_mcp", { title: "Admin-MCP Zugriffsschutz", wide: true })}
+      ${this._sectionCard("tools", { title: this._t("Eingebaute Tools & To-Do-Injektor", "Built-in features & To-do injector") })}
+      ${this._sectionCard("web_search", { title: this._t("Websuche", "Web search") })}
+      ${this._sectionCard("admin_mcp", { title: this._t("Admin-MCP Zugriffsschutz", "Admin-MCP access control"), wide: true })}
       <div class="card wide">
-        <h2>MCP-Server</h2>
-        <div class="sub">${mcp ? `${esc(mcp.builtin_tools)} Home-Assistant-Tools sind direkt eingebaut. ` : ""}Weitere Tool-Server per HTTP oder stdio.</div>
+        <h2>${this._t("MCP-Server", "MCP servers")}</h2>
+        <div class="sub">${mcp ? `${esc(mcp.builtin_tools)} ${this._t("Home-Assistant-Tools sind direkt eingebaut.", "Home Assistant tools are built in.")} ` : ""}${this._t("Weitere Tool-Server per HTTP oder stdio.", "Additional external tool servers via HTTP or stdio.")}</div>
         ${servers}
       </div>
     </div>`;
@@ -2022,19 +2079,21 @@ class AIStudioPanel extends HTMLElement {
       const ids = Object.keys(this._hass.states)
         .filter((id) => !domains.length || domains.includes(id.split(".")[0]))
         .sort();
-      control = `<select ${data} data-k="text"><option value="">— keine —</option>${ids
+      control = `<select ${data} data-k="text"><option value="">— ${this._t("keine", "none")} —</option>${ids
         .map((id) => `<option value="${esc(id)}" ${id === v ? "selected" : ""}>${esc((this._hass.states[id].attributes || {}).friendly_name || id)} · ${esc(id)}</option>`)
         .join("")}</select>`;
     } else {
       const type = conf.type === "password" || f.secret ? "password" : conf.type === "url" ? "url" : "text";
       if (f.secret) {
-        const ph = f.is_set ? "•••••••• gespeichert — tippen zum Ersetzen" : "nicht gesetzt";
-        control = `<div class="row"><input type="password" autocomplete="new-password" ${data} data-k="text" value="${dirty ? esc(v) : ""}" placeholder="${esc(dirty && v === "" ? "wird entfernt" : ph)}">
-          ${f.is_set ? `<button class="btn ghost sm" data-act="clearsecret" ${data}>Leeren</button>` : ""}</div>`;
+        const ph = f.is_set
+          ? this._t("•••••••• gespeichert — tippen zum Ersetzen", "•••••••• stored — type to replace")
+          : this._t("nicht gesetzt", "not set");
+        control = `<div class="row"><input type="password" autocomplete="new-password" ${data} data-k="text" value="${dirty ? esc(v) : ""}" placeholder="${esc(dirty && v === "" ? this._t("wird entfernt", "will be removed") : ph)}">
+          ${f.is_set ? `<button class="btn ghost sm" data-act="clearsecret" ${data}>${this._t("Leeren", "Clear")}</button>` : ""}</div>`;
       } else {
         const isModel = sid === "provider" && f.name === "model";
         control = `<div class="combo"><div class="row"><input type="${type}" ${data} data-k="text" value="${esc(v ?? "")}" spellcheck="false">
-          ${isModel ? `<button class="btn ghost sm" data-act="modellist" title="Modelle abrufen">${this._modelOpen ? "▴" : "▾"}</button>` : ""}</div>
+          ${isModel ? `<button class="btn ghost sm" data-act="modellist" title="${this._t("Modelle abrufen", "Fetch models")}">${this._modelOpen ? "▴" : "▾"}</button>` : ""}</div>
           ${isModel && this._modelOpen ? this._modelMenu(v) : ""}</div>`;
       }
     }
@@ -2048,10 +2107,10 @@ class AIStudioPanel extends HTMLElement {
 
   _modelMenu(current) {
     if (this._modelsError) return `<div class="menu-list"><div class="small" style="color:var(--red);padding:8px">${esc(this._modelsError)}</div></div>`;
-    if (!this._models) return `<div class="menu-list"><div class="small" style="padding:8px">Lese Modelle…</div></div>`;
+    if (!this._models) return `<div class="menu-list"><div class="small" style="padding:8px">${this._t("Lese Modelle…", "Reading models…")}</div></div>`;
     return `<div class="menu-list">${this._models
       .map((m) => `<button data-act="pickmodel" data-m="${esc(m)}" class="${m === current ? "on" : ""}">${esc(m)}</button>`)
-      .join("")}<button data-act="scan" class="rescan">↻ Liste neu einlesen</button></div>`;
+      .join("")}<button data-act="scan" class="rescan">↻ ${this._t("Liste neu einlesen", "Refresh list")}</button></div>`;
   }
 
   _devicePicker(sid, _f, v, data) {
@@ -2062,7 +2121,7 @@ class AIStudioPanel extends HTMLElement {
     const ids = Object.keys(devices)
       .filter((id) => sat.has(id) || chosen.has(id))
       .sort((a, b) => String(devices[a].name_by_user || devices[a].name).localeCompare(String(devices[b].name_by_user || devices[b].name)));
-    if (!ids.length) return `<div class="small">Keine Sprachsatelliten gefunden.</div>`;
+    if (!ids.length) return `<div class="small">${this._t("Keine Sprachsatelliten gefunden.", "No voice satellites found.")}</div>`;
     return `<div class="chips">${ids
       .map((id) => {
         const d = devices[id] || {};
@@ -2077,7 +2136,7 @@ class AIStudioPanel extends HTMLElement {
   _onInput(e, isChange) {
     const t = e.target;
 
-    // AI Core special live inputs (kein Voll-Rerender, Fokus bleibt erhalten)
+    // AI Core live inputs (keep focus intact)
     if (t.id === "cc-unlock-embed") {
       const inp = this.shadowRoot.getElementById("cc-embed_model");
       if (inp) inp.disabled = !t.checked;
@@ -2226,7 +2285,11 @@ class AIStudioPanel extends HTMLElement {
     if (act === "toggle-theme") {
       const next = this._theme === "home_assistant" ? "ai_studio" : "home_assistant";
       this._applyTheme(next, true);
-      this._toast(next === "home_assistant" ? "Design: Home Assistant" : "Design: AI Studio Glas");
+      this._toast(
+        next === "home_assistant"
+          ? this._t("Design: Home Assistant", "Theme: Home Assistant")
+          : this._t("Design: AI Studio Glas", "Theme: AI Studio Glass")
+      );
       return;
     }
 
@@ -2242,11 +2305,15 @@ class AIStudioPanel extends HTMLElement {
       this._renderMain();
       this._renderHeaderStatus();
     } else if (act === "reload") {
-      const ok = await this._confirm("AI Plugin neu laden?", "Laufende Sprachgespräche werden dabei kurz unterbrochen.", "Neu laden");
+      const ok = await this._confirm(
+        this._t("AI Plugin neu laden?", "Reload AI Plugin?"),
+        this._t("Laufende Sprachgespräche werden dabei kurz unterbrochen.", "A conversation in progress will be interrupted."),
+        this._t("Neu laden", "Reload")
+      );
       if (!ok) return;
       try {
         await this._ws("ai_plugin/reload");
-        this._toast("AI Plugin neu geladen.");
+        this._toast(this._t("AI Plugin neu geladen.", "AI Plugin reloaded."));
       } catch (err) {
         this._toast(err.message || String(err), true);
       }
@@ -2293,7 +2360,7 @@ class AIStudioPanel extends HTMLElement {
       const url = this._value("ai_core", "ai_core_url") || "";
       const api_prefix = this._value("ai_core", "ai_core_api_prefix") || "/api/admin/v1";
       const api_key = this._edits.ai_core?.ai_core_api_key;
-      this._toast("Teste AI Core Verbindung…");
+      this._toast(this._t("Teste AI Core Verbindung…", "Testing AI Core connection…"));
       try {
         const r = await this._ws("ai_plugin/core/test", {
           url,
@@ -2301,8 +2368,8 @@ class AIStudioPanel extends HTMLElement {
           ...(api_key ? { api_key } : {}),
         });
         this._coreTestResult = r.ok
-          ? { ok: true, msg: `Verbunden: ${r.manifest?.display_name || r.manifest?.service || "AI Core"} v${r.manifest?.version || "?"}` }
-          : { ok: false, msg: r.error || "Fehlgeschlagen" };
+          ? { ok: true, msg: `${this._t("Verbunden", "Connected")}: ${r.manifest?.display_name || r.manifest?.service || "AI Core"} v${r.manifest?.version || "?"}` }
+          : { ok: false, msg: r.error || this._t("Fehlgeschlagen", "Failed") };
       } catch (err) {
         this._coreTestResult = { ok: false, msg: err.message || String(err) };
       }
@@ -2310,15 +2377,15 @@ class AIStudioPanel extends HTMLElement {
     } else if (act === "core-wol") {
       try {
         const r = await this._ws("ai_plugin/core/wol");
-        this._toast(`Wake-on-LAN Paket an ${r.mac} gesendet!`);
+        this._toast(this._t(`Wake-on-LAN Paket an ${r.mac} gesendet!`, `Wake-on-LAN packet sent to ${r.mac}!`));
       } catch (err) {
         this._toast(err.message || String(err), true);
       }
     } else if (act === "core-load") {
-      this._toast("Lade Modell in den VRAM…");
+      this._toast(this._t("Lade Modell in den VRAM…", "Loading model into VRAM…"));
       try {
         const r = await this._ws("ai_plugin/core/ollama/load");
-        this._toast(`Modell ${r.model} im VRAM geladen!`);
+        this._toast(this._t(`Modell ${r.model} im VRAM geladen!`, `Model ${r.model} loaded into VRAM!`));
         await this._loadCoreStatus();
         this._renderMain();
         this._renderHeaderStatus();
@@ -2328,7 +2395,7 @@ class AIStudioPanel extends HTMLElement {
     } else if (act === "core-unload") {
       try {
         const r = await this._ws("ai_plugin/core/ollama/unload");
-        this._toast(`Modell ${r.model} aus dem VRAM entladen.`);
+        this._toast(this._t(`Modell ${r.model} aus dem VRAM entladen.`, `Model ${r.model} unloaded from VRAM.`));
         await this._loadCoreStatus();
         this._renderMain();
         this._renderHeaderStatus();
@@ -2337,19 +2404,24 @@ class AIStudioPanel extends HTMLElement {
       }
     } else if (act === "core-action") {
       const action = t.dataset.action;
-      if (action === "archive-now") this._toast("Starte Tagebuch-Archivar…");
+      if (action === "archive-now") this._toast(this._t("Starte Tagebuch-Archivar…", "Starting diary archiver…"));
       try {
         const r = await this._ws("ai_plugin/core/action", { action });
         if (action === "archive-now") {
           this._toast(
             r.status === "nothing_to_archive"
-              ? "Alles aktuell — keine offenen Buffer-Nachrichten."
-              : `Archiviert: ${r.processed || 0} Nachrichten (${r.facts_saved || 0} Fakten).`
+              ? this._t("Alles aktuell — keine offenen Buffer-Nachrichten.", "Up to date — no pending buffer messages.")
+              : this._t(`Archiviert: ${r.processed || 0} Nachrichten (${r.facts_saved || 0} Fakten).`, `Archived: ${r.processed || 0} messages (${r.facts_saved || 0} facts).`)
           );
         } else if (action === "push-ha") {
-          this._toast(r.ok ? "HA-Sensoren synchronisiert." : `HA-Sync Hinweis: ${r.error || "Token prüfen"}`, !r.ok);
+          this._toast(
+            r.ok
+              ? this._t("HA-Sensoren synchronisiert.", "HA sensors synced.")
+              : `${this._t("HA-Sync Hinweis", "HA sync warning")}: ${r.error || this._t("Token prüfen", "check token")}`,
+            !r.ok
+          );
         } else {
-          this._toast("Aktion ausgeführt.");
+          this._toast(this._t("Aktion ausgeführt.", "Action completed."));
         }
         await this._loadCoreStatus();
         this._renderMain();
@@ -2359,15 +2431,18 @@ class AIStudioPanel extends HTMLElement {
     } else if (act === "core-sleep") {
       const mode = this._coreStatus?.data?.security?.sleep_mode || "shutdown";
       const ok = await this._confirm(
-        "AI Core schlafen legen?",
-        `Offene Nachrichten werden erst archiviert, danach führt der Server "${mode}" aus.`,
-        "Schlafen legen",
+        this._t("AI Core schlafen legen?", "Put AI Core to sleep?"),
+        this._t(
+          `Offene Nachrichten werden erst archiviert, danach führt der Server "${mode}" aus.`,
+          `Pending messages will be archived first, then the host executes "${mode}".`
+        ),
+        this._t("Schlafen legen", "Sleep now"),
         true
       );
       if (!ok) return;
       try {
         await this._ws("ai_plugin/core/action", { action: "sleep" });
-        this._toast(`Sleep (${mode}) ausgelöst.`);
+        this._toast(this._t(`Sleep (${mode}) ausgelöst.`, `Sleep (${mode}) triggered.`));
       } catch (err) {
         this._toast(err.message || String(err), true);
       }
@@ -2414,8 +2489,8 @@ class AIStudioPanel extends HTMLElement {
         this._coreRestartFields = r.restart_required || [];
         this._toast(
           this._coreRestartFields.length
-            ? "Gespeichert (Neustart für Pfad/Port erforderlich)."
-            : "AI Core Konfiguration live übernommen!"
+            ? this._t("Gespeichert (Neustart für Pfad/Port erforderlich).", "Saved (restart required for path/port changes).")
+            : this._t("AI Core Konfiguration live übernommen!", "AI Core configuration applied live!")
         );
         this._renderMain();
       } catch (err) {
@@ -2439,17 +2514,22 @@ class AIStudioPanel extends HTMLElement {
           patch: { archiver_prompt: ta ? ta.value : "" },
         });
         this._coreConfig = r.config;
-        this._toast("Archivar-Prompt gespeichert!");
+        this._toast(this._t("Archivar-Prompt gespeichert!", "Archiver prompt saved!"));
       } catch (err) {
         this._toast(err.message || String(err), true);
       }
     } else if (act === "core-prompt-reset") {
-      const ok = await this._confirm("Archivar-Prompt zurücksetzen?", "Der aktuelle Prompt wird durch die Standard-Vorlage ersetzt.", "Zurücksetzen", true);
+      const ok = await this._confirm(
+        this._t("Archivar-Prompt zurücksetzen?", "Reset archiver prompt?"),
+        this._t("Der aktuelle Prompt wird durch die Standard-Vorlage ersetzt.", "The current prompt will be replaced with the default template."),
+        this._t("Zurücksetzen", "Reset"),
+        true
+      );
       if (!ok) return;
       try {
         const r = await this._ws("ai_plugin/core/prompt/reset");
         if (this._coreConfig) this._coreConfig.archiver_prompt = r.archiver_prompt;
-        this._toast("Archivar-Prompt zurückgesetzt.");
+        this._toast(this._t("Archivar-Prompt zurückgesetzt.", "Archiver prompt reset."));
         this._renderMain();
       } catch (err) {
         this._toast(err.message || String(err), true);
@@ -2470,7 +2550,7 @@ class AIStudioPanel extends HTMLElement {
       try {
         const r = await this._ws("ai_plugin/core/config/save", { patch });
         this._coreConfig = r.config;
-        this._toast("Sicherheitseinstellungen auf AI Core aktualisiert!");
+        this._toast(this._t("Sicherheitseinstellungen auf AI Core aktualisiert!", "AI Core security settings updated!"));
       } catch (err) {
         this._toast(err.message || String(err), true);
       }
@@ -2479,23 +2559,30 @@ class AIStudioPanel extends HTMLElement {
       const inp = this.shadowRoot.getElementById(key === "HA_TOKEN" ? "cs-ha-token" : "cs-admin-key");
       const val = (inp?.value || "").trim();
       if (key === "ADMIN_API_KEY" && val.length < 16) {
-        this._toast("ADMIN_API_KEY muss mindestens 16 Zeichen lang sein.", true);
+        this._toast(this._t("ADMIN_API_KEY muss mindestens 16 Zeichen lang sein.", "ADMIN_API_KEY must be at least 16 characters."), true);
         return;
       }
       try {
         const r = await this._ws("ai_plugin/core/secrets/set", { key, value: val });
         this._coreSecrets = r.secrets || this._coreSecrets;
         if (inp) inp.value = "";
-        this._toast(r.ha_synced ? `${key} aktualisiert & automatisch in HA synchronisiert!` : `${key} gespeichert!`);
+        this._toast(
+          r.ha_synced
+            ? this._t(`${key} aktualisiert & automatisch in HA synchronisiert!`, `${key} updated & auto-synced to HA!`)
+            : this._t(`${key} gespeichert!`, `${key} saved!`)
+        );
         this._renderMain();
       } catch (err) {
         this._toast(err.message || String(err), true);
       }
     } else if (act === "core-secret-rotate") {
       const ok = await this._confirm(
-        "ADMIN_API_KEY rotieren?",
-        "Erzeugt einen neuen Key auf AI Core und übernimmt ihn automatisch in Home Assistant. Andere direkte Clients müssen den neuen Key eintragen.",
-        "Jetzt rotieren",
+        this._t("ADMIN_API_KEY rotieren?", "Rotate ADMIN_API_KEY?"),
+        this._t(
+          "Erzeugt einen neuen Key auf AI Core und übernimmt ihn automatisch in Home Assistant. Andere direkte Clients müssen den neuen Key eintragen.",
+          "Generates a new key on AI Core and automatically syncs it to Home Assistant. Other direct clients will need the new key."
+        ),
+        this._t("Jetzt rotieren", "Rotate now"),
         true
       );
       if (!ok) return;
@@ -2503,7 +2590,7 @@ class AIStudioPanel extends HTMLElement {
         const r = await this._ws("ai_plugin/core/secrets/rotate");
         this._coreSecrets = r.secrets || this._coreSecrets;
         this._rotatedKey = r.new_api_key || null;
-        this._toast("Neuer ADMIN_API_KEY generiert & in HA gespeichert!");
+        this._toast(this._t("Neuer ADMIN_API_KEY generiert & in HA gespeichert!", "New ADMIN_API_KEY generated & saved to HA!"));
         this._renderMain();
       } catch (err) {
         this._toast(err.message || String(err), true);
@@ -2533,21 +2620,31 @@ class AIStudioPanel extends HTMLElement {
         this._toast(err.message || String(err), true);
       }
     } else if (act === "cm-buf-del") {
-      const ok = await this._confirm("Nachricht löschen?", `Buffer-Eintrag #${t.dataset.id} dauerhaft aus SQLite entfernen?`, "Löschen", true);
+      const ok = await this._confirm(
+        this._t("Nachricht löschen?", "Delete message?"),
+        this._t(`Buffer-Eintrag #${t.dataset.id} dauerhaft aus SQLite entfernen?`, `Permanently delete buffer entry #${t.dataset.id} from SQLite?`),
+        this._t("Löschen", "Delete"),
+        true
+      );
       if (!ok) return;
       try {
         await this._ws("ai_plugin/core/memory/buffer/delete", { msg_id: +t.dataset.id });
-        this._toast("Nachricht gelöscht.");
+        this._toast(this._t("Nachricht gelöscht.", "Message deleted."));
         await this._loadCoreMemory(true);
       } catch (err) {
         this._toast(err.message || String(err), true);
       }
     } else if (act === "cm-diary-del") {
-      const ok = await this._confirm("Tagebucheintrag löschen?", "Eintrag dauerhaft aus ChromaDB entfernen?", "Löschen", true);
+      const ok = await this._confirm(
+        this._t("Tagebucheintrag löschen?", "Delete diary entry?"),
+        this._t("Eintrag dauerhaft aus ChromaDB entfernen?", "Permanently remove this entry from ChromaDB?"),
+        this._t("Löschen", "Delete"),
+        true
+      );
       if (!ok) return;
       try {
         await this._ws("ai_plugin/core/memory/diary/delete", { doc_id: t.dataset.id });
-        this._toast("Tagebucheintrag gelöscht.");
+        this._toast(this._t("Tagebucheintrag gelöscht.", "Diary entry deleted."));
         await this._loadCoreMemory(true);
       } catch (err) {
         this._toast(err.message || String(err), true);
@@ -2557,7 +2654,7 @@ class AIStudioPanel extends HTMLElement {
       const relationship = (this.shadowRoot.getElementById("cm-g-rel")?.value || "").trim();
       const object = (this.shadowRoot.getElementById("cm-g-obj")?.value || "").trim();
       if (!subject || !relationship || !object) {
-        this._toast("Bitte Subjekt, Beziehung und Objekt ausfüllen.", true);
+        this._toast(this._t("Bitte Subjekt, Beziehung und Objekt ausfüllen.", "Please fill in subject, relationship, and object."), true);
         return;
       }
       try {
@@ -2565,18 +2662,23 @@ class AIStudioPanel extends HTMLElement {
         this.shadowRoot.getElementById("cm-g-subj").value = "";
         this.shadowRoot.getElementById("cm-g-rel").value = "";
         this.shadowRoot.getElementById("cm-g-obj").value = "";
-        this._toast("Graph-Fakt gespeichert.");
+        this._toast(this._t("Graph-Fakt gespeichert.", "Graph fact saved."));
         await this._loadCoreMemory(true);
       } catch (err) {
         this._toast(err.message || String(err), true);
       }
     } else if (act === "cm-g-del") {
       const { subj, rel, obj } = t.dataset;
-      const ok = await this._confirm("Graph-Fakt löschen?", `"${subj} —[${rel}]→ ${obj}" wirklich entfernen?`, "Löschen", true);
+      const ok = await this._confirm(
+        this._t("Graph-Fakt löschen?", "Delete graph fact?"),
+        this._t(`"${subj} —[${rel}]→ ${obj}" wirklich entfernen?`, `Remove "${subj} —[${rel}]→ ${obj}"?`),
+        this._t("Löschen", "Delete"),
+        true
+      );
       if (!ok) return;
       try {
         await this._ws("ai_plugin/core/memory/graph/delete", { subject: subj, relationship: rel, object: obj });
-        this._toast("Graph-Fakt gelöscht.");
+        this._toast(this._t("Graph-Fakt gelöscht.", "Graph fact deleted."));
         await this._loadCoreMemory(true);
       } catch (err) {
         this._toast(err.message || String(err), true);
@@ -2594,23 +2696,42 @@ class AIStudioPanel extends HTMLElement {
       const sat = this.shadowRoot.querySelector('[data-act="enrollsat"]');
       try {
         const r = await this._ws("ai_plugin/voice/enroll", { person: t.dataset.p, satellite: sat.value });
-        this._toast(r.mode === "started" ? `${r.satellite} fragt jetzt — antworte normal.` : `Sage das Wake-Word an ${r.satellite}.`);
+        this._toast(
+          r.mode === "started"
+            ? this._t(`${r.satellite} fragt jetzt — antworte normal.`, `${r.satellite} is asking now — answer in your normal voice.`)
+            : this._t(`Sage das Wake-Word an ${r.satellite}.`, `Say the wake word at ${r.satellite} to start.`)
+        );
         this._enrollFor = null;
       } catch (err) {
         this._toast(err.message || String(err), true);
       }
       this._loadTabData();
     } else if (act === "voicedel") {
-      const ok = await this._confirm("Stimme löschen?", `Gespeicherte Stimm-Fingerabdrücke von ${t.dataset.n} löschen?`, "Löschen", true);
+      const ok = await this._confirm(
+        this._t("Stimme löschen?", "Delete voice?"),
+        this._t(`Gespeicherte Stimm-Fingerabdrücke von ${t.dataset.n} löschen?`, `Delete stored voiceprints of ${t.dataset.n}?`),
+        this._t("Löschen", "Delete"),
+        true
+      );
       if (!ok) return;
       await this._ws("ai_plugin/voice/delete", { person: t.dataset.p });
-      this._toast("Stimme gelöscht.");
+      this._toast(this._t("Stimme gelöscht.", "Voice deleted."));
       this._loadTabData();
     } else if (act === "forget") {
-      const ok = await this._confirm("Fakt vergessen?", `"${t.dataset.fact}" aus dem Plugin-Gedächtnis löschen?`, "Vergessen", true);
+      const ok = await this._confirm(
+        this._t("Fakt vergessen?", "Forget fact?"),
+        this._t(`"${t.dataset.fact}" aus dem Plugin-Gedächtnis löschen?`, `Forget "${t.dataset.fact}"?`),
+        this._t("Vergessen", "Forget"),
+        true
+      );
       if (!ok) return;
       const r = await this._ws("ai_plugin/memory/forget", { key: t.dataset.key, index: +t.dataset.i, fact: t.dataset.fact });
-      this._toast(r.deleted ? "Gelöscht." : "Wurde zwischenzeitlich geändert — neu geladen.", !r.deleted);
+      this._toast(
+        r.deleted
+          ? this._t("Gelöscht.", "Forgotten.")
+          : this._t("Wurde zwischenzeitlich geändert — neu geladen.", "Changed meanwhile — reloaded."),
+        !r.deleted
+      );
       this._loadTabData();
     } else if (act === "factedit") {
       this._factEdit = { key: t.dataset.key, i: +t.dataset.i };
@@ -2622,7 +2743,12 @@ class AIStudioPanel extends HTMLElement {
     } else if (act === "factsave") {
       const ta = this.shadowRoot.getElementById("factedit");
       const r = await this._ws("ai_plugin/memory/edit", { key: t.dataset.key, index: +t.dataset.i, fact: t.dataset.fact, new: ta ? ta.value : "" });
-      this._toast(r.saved ? "Gespeichert." : "Nicht gespeichert (leer, doppelt oder geändert).", !r.saved);
+      this._toast(
+        r.saved
+          ? this._t("Gespeichert.", "Saved.")
+          : this._t("Nicht gespeichert (leer, doppelt oder geändert).", "Not saved (empty, duplicate, or changed)."),
+        !r.saved
+      );
       if (r.saved) this._factEdit = null;
       this._loadTabData();
     } else if (act === "factadd") {
@@ -2630,7 +2756,12 @@ class AIStudioPanel extends HTMLElement {
       const input = this.shadowRoot.getElementById("factnew");
       if (!input || !input.value.trim()) return;
       const r = await this._ws("ai_plugin/memory/edit", { key: owner.value, new: input.value });
-      this._toast(r.saved ? "Hinzugefügt." : "Nicht hinzugefügt (leer oder schon vorhanden).", !r.saved);
+      this._toast(
+        r.saved
+          ? this._t("Hinzugefügt.", "Added.")
+          : this._t("Nicht hinzugefügt (leer oder schon vorhanden).", "Not added (empty or already saved)."),
+        !r.saved
+      );
       this._loadTabData();
     } else if (act === "diaryedit") {
       this._diaryEdit = t.dataset.id;
@@ -2642,16 +2773,26 @@ class AIStudioPanel extends HTMLElement {
     } else if (act === "diarysave") {
       const ta = this.shadowRoot.getElementById("diaryedit");
       const r = await this._ws("ai_plugin/diary/edit", { note: t.dataset.id, text: ta ? ta.value : "", expected: t.dataset.text });
-      this._toast(r.saved ? "Gespeichert." : "Nicht gespeichert.", !r.saved);
+      this._toast(r.saved ? this._t("Gespeichert.", "Saved.") : this._t("Nicht gespeichert.", "Not saved."), !r.saved);
       if (r.saved) this._diaryEdit = null;
       this._loadTabData();
     } else if (act === "diarydel") {
-      const ok = await this._confirm("Tagebuchnotiz löschen?", "Diese Plugin-Tagebuchnotiz entfernen?", "Löschen", true);
+      const ok = await this._confirm(
+        this._t("Tagebuchnotiz löschen?", "Delete diary note?"),
+        this._t("Diese Plugin-Tagebuchnotiz entfernen?", "Remove this plugin diary note?"),
+        this._t("Löschen", "Delete"),
+        true
+      );
       if (!ok) return;
       await this._ws("ai_plugin/diary/delete", { note: t.dataset.id });
       this._loadTabData();
     } else if (act === "jobdel") {
-      const ok = await this._confirm("Eintrag abbrechen?", "Diesen geplanten Alarm/Timer abbrechen?", "Abbrechen", true);
+      const ok = await this._confirm(
+        this._t("Eintrag abbrechen?", "Cancel scheduled item?"),
+        this._t("Diesen geplanten Alarm/Timer abbrechen?", "Cancel this scheduled alarm or reminder?"),
+        this._t("Abbrechen", "Cancel"),
+        true
+      );
       if (!ok) return;
       await this._ws("ai_plugin/schedule/cancel", { job: t.dataset.id });
       this._loadTabData();
@@ -2711,7 +2852,7 @@ class AIStudioPanel extends HTMLElement {
     try {
       const r = await this._ws("ai_plugin/models", key ? { base_url: base, api_key: key } : { base_url: base });
       this._models = r.models;
-      this._modelsError = r.error || (r.models.length ? null : "Server listet keine Modelle.");
+      this._modelsError = r.error || (r.models.length ? null : this._t("Server listet keine Modelle.", "The server lists no models."));
     } catch (err) {
       this._modelsError = err.message || String(err);
     }
@@ -2754,7 +2895,7 @@ class AIStudioPanel extends HTMLElement {
           this._errors[sid] = r.errors;
           const first = Object.entries(r.errors)[0];
           this._toast(
-            `${this._settings[sid].title || sid}: ${first ? `${this._fieldLabel(sid, first[0])} — ${first[1]}` : "nicht gespeichert"}`,
+            `${this._settings[sid].title || sid}: ${first ? `${this._fieldLabel(sid, first[0])} — ${first[1]}` : this._t("nicht gespeichert", "not saved")}`,
             true
           );
         }
@@ -2790,7 +2931,7 @@ class AIStudioPanel extends HTMLElement {
         } else {
           ok = false;
           this._mcpErrors = r.errors;
-          this._toast("MCP-Server nicht gespeichert.", true);
+          this._toast(this._t("MCP-Server nicht gespeichert.", "MCP servers not saved."), true);
         }
       } catch (err) {
         ok = false;
@@ -2799,7 +2940,7 @@ class AIStudioPanel extends HTMLElement {
     }
 
     this._busy = false;
-    if (ok) this._toast("Gespeichert — Integration wird neu geladen…");
+    if (ok) this._toast(this._t("Gespeichert — Integration wird neu geladen…", "Saved — reloading integration…"));
     setTimeout(async () => {
       await this._loadAll();
     }, 1800);
