@@ -146,7 +146,7 @@ const STYLE = `
 ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.18); border-radius: 99px; }
 ::-webkit-scrollbar-thumb:hover { background: rgba(24, 216, 223, 0.45); }
 
-.wrap { max-width: 1360px; margin: 0 auto; padding: 16px 20px 120px; }
+.page-wrap { max-width: 1360px; margin: 0 auto; padding: 16px 20px 120px; }
 
 /* Header */
 header {
@@ -397,13 +397,17 @@ button.x.edit:hover { color: var(--cyan); background: var(--cyan-dim); }
 
 /* Lists & Items */
 .list { display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr); }
-.scroll-list { max-height: 58vh; overflow-y: auto; padding-right: 4px; }
+.scroll-list { max-height: 62vh; overflow-y: auto; padding-right: 4px; }
 .item {
   display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px;
   border-radius: 12px; background: rgba(7, 11, 20, 0.48); border: 1px solid var(--line);
 }
-.item .grow { flex: 1; min-width: 0; word-break: break-word; white-space: pre-wrap; }
-.item .t { color: var(--muted); font-family: var(--mono); font-size: 11px; margin-bottom: 3px; }
+.item .grow { flex: 1; min-width: 0; word-break: break-word; }
+.item .msg { white-space: pre-wrap; word-break: break-word; }
+.item .t {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  color: var(--muted); font-family: var(--mono); font-size: 11px; margin-bottom: 5px;
+}
 .owner { font-family: var(--mono); font-size: 11px; letter-spacing: 0.15em; text-transform: uppercase; color: var(--violet); margin: 12px 0 6px; }
 .addfact { display: grid; grid-template-columns: minmax(0, 150px) minmax(0, 1fr) auto; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
 @container (max-width: 470px) { .addfact { grid-template-columns: 1fr; } }
@@ -494,7 +498,7 @@ pre.manifest {
 }
 
 @media (max-width: 600px) {
-  .wrap { padding: 10px 10px 110px; }
+  .page-wrap { padding: 10px 10px 110px; }
   .brand small { display: none; }
   nav button { padding: 8px 10px; font-size: 11.5px; }
 }
@@ -1002,7 +1006,7 @@ class AIStudioPanel extends HTMLElement {
   _renderShell() {
     this.shadowRoot.innerHTML = `
       <style>${STYLE}</style>
-      <div class="wrap">
+      <div class="page-wrap">
         <header>
           <button class="menu" data-act="menu" title="Menü">${icon("M3 6h18M3 12h18M3 18h18", 22)}</button>
           <div class="brand-mark">AI</div>
@@ -1777,7 +1781,7 @@ class AIStudioPanel extends HTMLElement {
         </div>
 
         ${this._memSub === "core_graph" ? `
-          <div class="row wrap" style="margin-bottom:12px;">
+          <div class="row wrap" style="margin-bottom:10px;">
             <input id="cm-g-subj" placeholder="Subjekt (z. B. Papa)" style="flex:1; min-width:130px;">
             <input id="cm-g-rel" placeholder="Beziehung (z. B. MAG_MUSIK)" style="flex:1; min-width:150px;">
             <input id="cm-g-obj" placeholder="Objekt (z. B. Techno)" style="flex:1; min-width:150px;">
@@ -1801,21 +1805,7 @@ class AIStudioPanel extends HTMLElement {
     if (this._memSub === "core_buffer") {
       return items
         .map(
-          (m) => `
-          <div class="item">
-            <div class="grow">
-              <div class="t">
-                <span class="chip ${m.archived ? "g" : "a"}">${m.archived ? "✅ Archiviert" : "🕒 Offen"}</span>
-                <b style="color:var(--text); margin:0 6px;">${esc(m.speaker)}</b>
-                #${esc(m.id)} · ${esc(m.timestamp || "")}
-              </div>
-              <div>${esc(m.content)}</div>
-            </div>
-            <div class="row">
-              <button class="btn ghost sm" data-act="cm-buf-tog" data-id="${esc(m.id)}">${m.archived ? "Öffnen" : "Archivieren"}</button>
-              <button class="btn danger sm" data-act="cm-buf-del" data-id="${esc(m.id)}">Löschen</button>
-            </div>
-          </div>`
+          (m) => `<div class="item"><div class="grow"><div class="t"><span class="chip ${m.archived ? "g" : "a"}">${m.archived ? "✅ Archiviert" : "🕒 Offen"}</span><b style="color:var(--text);">${esc(m.speaker)}</b><span>#${esc(m.id)} · ${esc(m.timestamp || "")}</span></div><div class="msg">${esc(m.content)}</div></div><div class="row"><button class="btn ghost sm" data-act="cm-buf-tog" data-id="${esc(m.id)}">${m.archived ? "Öffnen" : "Archivieren"}</button><button class="btn danger sm" data-act="cm-buf-del" data-id="${esc(m.id)}">Löschen</button></div></div>`
         )
         .join("");
     }
@@ -1825,32 +1815,14 @@ class AIStudioPanel extends HTMLElement {
         .map((d) => {
           const docId = d.id != null ? String(d.id) : "";
           const docText = d.document ?? d.text ?? "";
-          return `
-          <div class="item">
-            <div class="grow">
-              <div class="t">${esc(d.timestamp || "ohne Zeitstempel")}${docId ? ` · ID ${esc(docId.slice(0, 10))}` : ""}</div>
-              <div>${esc(docText || "(leerer Eintrag)")}</div>
-            </div>
-            ${docId ? `<button class="btn danger sm" data-act="cm-diary-del" data-id="${esc(docId)}">Löschen</button>` : ""}
-          </div>`;
+          return `<div class="item"><div class="grow"><div class="t"><span>${esc(d.timestamp || "ohne Zeitstempel")}</span>${docId ? `<span>· ID ${esc(docId.slice(0, 10))}</span>` : ""}</div><div class="msg">${esc(docText || "(leerer Eintrag)")}</div></div>${docId ? `<button class="btn danger sm" data-act="cm-diary-del" data-id="${esc(docId)}">Löschen</button>` : ""}</div>`;
         })
         .join("");
     }
 
     return items
       .map(
-        (f) => `
-        <div class="triplet">
-          <div class="tflow">
-            <span class="tnode">${esc(f.subject)}</span>
-            <span class="trel">${esc(f.relationship)}</span>
-            <span class="tnode">${esc(f.object)}</span>
-          </div>
-          <button class="btn danger sm" data-act="cm-g-del"
-            data-subj="${esc(f.subject)}"
-            data-rel="${esc(f.relationship)}"
-            data-obj="${esc(f.object)}">Löschen</button>
-        </div>`
+        (f) => `<div class="triplet"><div class="tflow"><span class="tnode">${esc(f.subject)}</span><span class="trel">${esc(f.relationship)}</span><span class="tnode">${esc(f.object)}</span></div><button class="btn danger sm" data-act="cm-g-del" data-subj="${esc(f.subject)}" data-rel="${esc(f.relationship)}" data-obj="${esc(f.object)}">Löschen</button></div>`
       )
       .join("");
   }
@@ -1877,11 +1849,8 @@ class AIStudioPanel extends HTMLElement {
         (g) => `<div class="owner">${esc(g.owner)}</div><div class="list">${g.facts
           .map((f, i) =>
             fe && fe.key === g.key && fe.i === i
-              ? `<div class="item"><div class="grow"><textarea id="factedit" rows="2" style="min-height:60px">${esc(f)}</textarea>
-                  <div class="row" style="margin-top:6px"><button class="btn sm" data-act="factsave" data-key="${esc(g.key)}" data-i="${i}" data-fact="${esc(f)}">Speichern</button><button class="btn ghost sm" data-act="factcancel">Abbrechen</button></div></div></div>`
-              : `<div class="item"><div class="grow">${esc(f)}</div>
-                  <button class="x edit" title="Bearbeiten" data-act="factedit" data-key="${esc(g.key)}" data-i="${i}">✎</button>
-                  <button class="x" title="Vergessen" data-act="forget" data-key="${esc(g.key)}" data-i="${i}" data-fact="${esc(f)}">×</button></div>`
+              ? `<div class="item"><div class="grow"><textarea id="factedit" rows="2" style="min-height:60px">${esc(f)}</textarea><div class="row" style="margin-top:6px"><button class="btn sm" data-act="factsave" data-key="${esc(g.key)}" data-i="${i}" data-fact="${esc(f)}">Speichern</button><button class="btn ghost sm" data-act="factcancel">Abbrechen</button></div></div></div>`
+              : `<div class="item"><div class="grow msg">${esc(f)}</div><button class="x edit" title="Bearbeiten" data-act="factedit" data-key="${esc(g.key)}" data-i="${i}">✎</button><button class="x" title="Vergessen" data-act="forget" data-key="${esc(g.key)}" data-i="${i}" data-fact="${esc(f)}">×</button></div>`
           )
           .join("")}</div>`
       )
@@ -1900,24 +1869,14 @@ class AIStudioPanel extends HTMLElement {
     const diary = (m.diary || [])
       .map((n) =>
         de === n.id
-          ? `<div class="item"><div class="grow"><div class="t">${esc(when(n.time))} · ${esc(n.owner)}</div><textarea id="diaryedit" rows="3" style="min-height:70px">${esc(n.text)}</textarea>
-              <div class="row" style="margin-top:6px"><button class="btn sm" data-act="diarysave" data-id="${esc(n.id)}" data-text="${esc(n.text)}">Speichern</button><button class="btn ghost sm" data-act="diarycancel">Abbrechen</button></div></div></div>`
-          : `<div class="item"><div class="grow"><div class="t">${esc(when(n.time))} · ${esc(n.owner)}</div>${esc(n.text)}</div>
-              <button class="x edit" title="Bearbeiten" data-act="diaryedit" data-id="${esc(n.id)}">✎</button>
-              <button class="x" title="Löschen" data-act="diarydel" data-id="${esc(n.id)}">×</button></div>`
+          ? `<div class="item"><div class="grow"><div class="t">${esc(when(n.time))} · ${esc(n.owner)}</div><textarea id="diaryedit" rows="3" style="min-height:70px">${esc(n.text)}</textarea><div class="row" style="margin-top:6px"><button class="btn sm" data-act="diarysave" data-id="${esc(n.id)}" data-text="${esc(n.text)}">Speichern</button><button class="btn ghost sm" data-act="diarycancel">Abbrechen</button></div></div></div>`
+          : `<div class="item"><div class="grow"><div class="t">${esc(when(n.time))} · ${esc(n.owner)}</div><div class="msg">${esc(n.text)}</div></div><button class="x edit" title="Bearbeiten" data-act="diaryedit" data-id="${esc(n.id)}">✎</button><button class="x" title="Löschen" data-act="diarydel" data-id="${esc(n.id)}">×</button></div>`
       )
       .join("");
 
     const jobs = (m.scheduled || [])
       .map(
-        (j) => `<div class="item">
-          <span class="chip ${j.kind === "alarm" ? "m" : j.kind === "command" ? "v" : ""}">${esc(j.kind)}</span>
-          <div class="grow">
-            <div class="t">${esc(when(j.due))}${j.repeat ? ` · ${esc(j.repeat)}` : ""}${j.device ? ` · ${esc(j.device)}` : ""}${j.person ? ` · ${esc(j.person)}` : ""}</div>
-            ${esc(j.text || "")}
-          </div>
-          <button class="x" title="Abbrechen" data-act="jobdel" data-id="${esc(j.id)}">×</button>
-        </div>`
+        (j) => `<div class="item"><span class="chip ${j.kind === "alarm" ? "m" : j.kind === "command" ? "v" : ""}">${esc(j.kind)}</span><div class="grow"><div class="t">${esc(when(j.due))}${j.repeat ? ` · ${esc(j.repeat)}` : ""}${j.device ? ` · ${esc(j.device)}` : ""}${j.person ? ` · ${esc(j.person)}` : ""}</div><div class="msg">${esc(j.text || "")}</div></div><button class="x" title="Abbrechen" data-act="jobdel" data-id="${esc(j.id)}">×</button></div>`
       )
       .join("");
 
