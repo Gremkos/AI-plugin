@@ -1,5 +1,5 @@
 /*
- * AI Studio — Unified Control Center for AI Plugin & AI Core (Alice Core)
+ * AI Studio — Unified Control Center for AI Plugin & AI Core
  *
  * Plain build-free Web Component for Home Assistant's sidebar.
  * Talks exclusively to admin-only `ai_plugin/*` websocket commands.
@@ -490,6 +490,124 @@ pre.manifest {
   .brand small { display: none; }
   nav button { padding: 8px 10px; font-size: 11.5px; }
 }
+
+/* === Home Assistant Native Theme Mode === */
+:host([theme="home_assistant"]) {
+  --glass: var(--ha-card-background, var(--card-background-color, #1c1c1c));
+  --glass-hi: var(--ha-card-background, var(--card-background-color, #1c1c1c));
+  --glass-dark: var(--secondary-background-color, #111111);
+  --line: var(--ha-card-border-color, var(--divider-color, rgba(127, 127, 127, 0.22)));
+  --line-hi: var(--primary-color, #03a9f4);
+
+  --cyan: var(--primary-color, #03a9f4);
+  --cyan-dim: color-mix(in srgb, var(--primary-color, #03a9f4) 15%, transparent);
+  --magenta: var(--accent-color, var(--primary-color, #ff9800));
+  --magenta-hi: var(--accent-color, var(--primary-color, #ff9800));
+  --magenta-dim: color-mix(in srgb, var(--accent-color, var(--primary-color, #ff9800)) 16%, transparent);
+  --violet: var(--primary-color, #03a9f4);
+  --lime: var(--success-color, #4caf50);
+  --lime-dim: color-mix(in srgb, var(--success-color, #4caf50) 16%, transparent);
+  --amber: var(--warning-color, #ffa600);
+  --amber-dim: color-mix(in srgb, var(--warning-color, #ffa600) 16%, transparent);
+  --red: var(--error-color, #db4437);
+  --red-dim: color-mix(in srgb, var(--error-color, #db4437) 16%, transparent);
+
+  --text: var(--primary-text-color, #e1e1e1);
+  --muted: var(--secondary-text-color, #9b9b9b);
+  --dim: var(--disabled-text-color, var(--secondary-text-color, #727272));
+
+  background: var(--primary-background-color, #111111);
+  background-attachment: scroll;
+}
+:host([theme="home_assistant"]) header,
+:host([theme="home_assistant"]) nav,
+:host([theme="home_assistant"]) .card,
+:host([theme="home_assistant"]) .tile {
+  background: var(--ha-card-background, var(--card-background-color, #1c1c1c));
+  border: 1px solid var(--ha-card-border-color, var(--divider-color, rgba(127, 127, 127, 0.22)));
+  border-radius: var(--ha-card-border-radius, 12px);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: var(--ha-card-box-shadow, none);
+}
+:host([theme="home_assistant"]) .card::before {
+  display: none;
+}
+:host([theme="home_assistant"]) .brand-mark {
+  background: var(--primary-color, #03a9f4);
+  color: var(--text-primary-color, #ffffff);
+  box-shadow: none;
+}
+:host([theme="home_assistant"]) nav button.on {
+  background: var(--primary-color, #03a9f4);
+  color: var(--text-primary-color, #ffffff);
+  border-color: transparent;
+  box-shadow: none;
+}
+:host([theme="home_assistant"]) nav button:hover:not(.on),
+:host([theme="home_assistant"]) .pill,
+:host([theme="home_assistant"]) .subtab,
+:host([theme="home_assistant"]) button.btn.ghost {
+  background: var(--secondary-background-color, rgba(127, 127, 127, 0.12));
+  color: var(--primary-text-color);
+}
+:host([theme="home_assistant"]) .subtab.on {
+  background: var(--cyan-dim);
+  border-color: var(--primary-color, #03a9f4);
+  color: var(--primary-color, #03a9f4);
+}
+:host([theme="home_assistant"]) .spark,
+:host([theme="home_assistant"]) .act-tile,
+:host([theme="home_assistant"]) .turn,
+:host([theme="home_assistant"]) .trow,
+:host([theme="home_assistant"]) .item,
+:host([theme="home_assistant"]) .person,
+:host([theme="home_assistant"]) .server,
+:host([theme="home_assistant"]) .triplet,
+:host([theme="home_assistant"]) .notice,
+:host([theme="home_assistant"]) .tnode,
+:host([theme="home_assistant"]) .logbox,
+:host([theme="home_assistant"]) pre.manifest {
+  background: var(--secondary-background-color, rgba(127, 127, 127, 0.08));
+  color: var(--primary-text-color);
+}
+:host([theme="home_assistant"]) .turn .q {
+  color: var(--primary-text-color);
+}
+:host([theme="home_assistant"]) input,
+:host([theme="home_assistant"]) select,
+:host([theme="home_assistant"]) textarea {
+  background: var(--secondary-background-color, rgba(127, 127, 127, 0.08));
+  color: var(--primary-text-color);
+  border-color: var(--divider-color, rgba(127, 127, 127, 0.25));
+}
+:host([theme="home_assistant"]) select option,
+:host([theme="home_assistant"]) .menu-list,
+:host([theme="home_assistant"]) .savebar,
+:host([theme="home_assistant"]) .toast,
+:host([theme="home_assistant"]) .modal {
+  background: var(--ha-card-background, var(--card-background-color, #1c1c1c));
+  color: var(--primary-text-color);
+}
+:host([theme="home_assistant"]) .field {
+  border-top-color: var(--divider-color, rgba(127, 127, 127, 0.18));
+}
+:host([theme="home_assistant"]) .bar .track,
+:host([theme="home_assistant"]) .switch i {
+  background: var(--divider-color, rgba(127, 127, 127, 0.25));
+}
+:host([theme="home_assistant"]) .switch input:checked + i {
+  background: var(--primary-color, #03a9f4);
+  border-color: var(--primary-color, #03a9f4);
+}
+:host([theme="home_assistant"]) button.btn:not(.ghost):not(.danger) {
+  background: var(--primary-color, #03a9f4);
+  border-color: var(--primary-color, #03a9f4);
+  color: var(--text-primary-color, #ffffff);
+}
+:host([theme="home_assistant"]) button.btn.danger {
+  color: var(--error-color, #db4437);
+}
 `;
 
 class AIStudioPanel extends HTMLElement {
@@ -563,6 +681,26 @@ class AIStudioPanel extends HTMLElement {
     document.removeEventListener("visibilitychange", this._vis);
   }
 
+  _savedTheme() {
+    try {
+      const t = localStorage.getItem("ai_studio_panel_theme");
+      if (t === "ai_studio" || t === "home_assistant") return t;
+    } catch (_e) {
+      /* ignore */
+    }
+    return "ai_studio";
+  }
+
+  _applyTheme(theme) {
+    const resolved = theme === "home_assistant" ? "home_assistant" : "ai_studio";
+    this.setAttribute("theme", resolved);
+    try {
+      localStorage.setItem("ai_studio_panel_theme", resolved);
+    } catch (_e) {
+      /* ignore */
+    }
+  }
+
   _savedTab() {
     try {
       const t = localStorage.getItem("ai_studio_panel_tab");
@@ -616,6 +754,7 @@ class AIStudioPanel extends HTMLElement {
   }
 
   async _boot() {
+    this._applyTheme(this._savedTheme());
     this._renderShell();
     try {
       this._entries = await this._ws("ai_plugin/entries");
@@ -644,6 +783,9 @@ class AIStudioPanel extends HTMLElement {
   }
 
   _coreEnabled() {
+    if (this._coreStatus && typeof this._coreStatus.enabled === "boolean") {
+      return this._coreStatus.enabled;
+    }
     return Boolean(this._status?.ai_core?.enabled);
   }
 
@@ -661,6 +803,8 @@ class AIStudioPanel extends HTMLElement {
       const sections = {};
       for (const s of res.sections) sections[s.id] = s;
       this._settings = sections;
+      const theme = sections.system_fallback?.values?.panel_theme;
+      if (theme) this._applyTheme(theme);
     } catch (e) {
       this._toast(`Einstellungen: ${e.message || e}`, true);
     }
@@ -1994,6 +2138,9 @@ class AIStudioPanel extends HTMLElement {
     if (f && f.secret ? value === "" : same) delete this._edits[sid][name];
     else this._edits[sid][name] = value;
     if (!Object.keys(this._edits[sid]).length) delete this._edits[sid];
+    if (sid === "system_fallback" && name === "panel_theme") {
+      this._applyTheme(value);
+    }
     this._renderSaveBar();
     this._renderNav();
   }
@@ -2060,6 +2207,7 @@ class AIStudioPanel extends HTMLElement {
       }
       setTimeout(() => this._loadAll(), 1600);
     } else if (act === "discard") {
+      this._applyTheme(this._settings?.system_fallback?.values?.panel_theme || "ai_studio");
       this._edits = {};
       this._errors = {};
       if (this._mcp) this._mcpEdit = JSON.parse(JSON.stringify(this._mcp.servers));

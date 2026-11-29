@@ -644,3 +644,7 @@ DEFAULT_AI_CORE_API_PREFIX = "/api/admin/v1"
 CONF_AI_CORE_API_KEY = "ai_core_api_key"
 CONF_AI_CORE_WOL_MAC = "ai_core_wol_mac"
 DEFAULT_AI_CORE_WOL_MAC = ""
+CONF_PANEL_THEME = "panel_theme"
+PANEL_THEME_STUDIO = "ai_studio"
+PANEL_THEME_HA = "home_assistant"
+DEFAULT_PANEL_THEME = PANEL_THEME_STUDIO

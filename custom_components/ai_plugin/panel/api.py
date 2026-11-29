@@ -51,6 +51,7 @@ from ..const import (
     CONF_RESPONSE_TIMEOUT,
     CONF_SEARXNG_URL,
     CONF_SHOW_PANEL,
+    CONF_PANEL_THEME,
     CONF_TEMPERATURE,
     CONF_TIMER_ANNOUNCE_CHIME,
     CONF_TOP_P,
@@ -70,6 +71,9 @@ from ..const import (
     DEFAULT_EPHEMERAL_PREFIXES,
     DEFAULT_OFFLINE_FALLBACK,
     DEFAULT_SHOW_PANEL,
+    DEFAULT_PANEL_THEME,
+    PANEL_THEME_HA,
+    PANEL_THEME_STUDIO,
     DEFAULT_VOICE_ID_ENABLED,
     DEFAULT_VOICE_ID_VOICE_ENROLL,
     DEFAULT_WEB_SEARCH_BACKEND,
@@ -79,7 +83,7 @@ from ..const import (
     ERROR_MODEL_REQUIRED,
     FEATURE_TOOLS,
 )
-from .alice_core import (
+from .ai_core import (
     AICoreError,
     async_core_request,
     async_send_wol,
@@ -115,6 +119,7 @@ _AI_CORE_LABELS_DE = {
     CONF_AI_CORE_API_KEY: "Admin-API-Key (Write-Only)",
     CONF_AI_CORE_WOL_MAC: "Wake-on-LAN MAC-Adresse (optional)",
     CONF_SHOW_PANEL: "AI Studio in der Seitenleiste anzeigen",
+    CONF_PANEL_THEME: "Design",
 }
 
 _AI_CORE_HELPS_DE = {
@@ -124,6 +129,7 @@ _AI_CORE_HELPS_DE = {
     CONF_AI_CORE_API_KEY: "Wird sicher serverseitig in Home Assistant gespeichert und niemals an den Browser übertragen.",
     CONF_AI_CORE_WOL_MAC: "Ermöglicht das Aufwecken des AI-Core-PCs direkt aus AI Studio, wenn er schläft (z. B. AA:BB:CC:DD:EE:FF).",
     CONF_SHOW_PANEL: "Zeigt den Eintrag 'AI Studio' für Administratoren in der Home-Assistant-Seitenleiste an.",
+    CONF_PANEL_THEME: "Wählt zwischen dem Cyan/Magenta-Glas-Look (AI Studio) und deinem aktiven Home-Assistant-Design.",
 }
 
 
@@ -145,6 +151,24 @@ def _need_entry(hass: HomeAssistant, connection, msg):
     if entry is None:
         connection.send_error(msg["id"], "not_loaded", "AI Plugin is not loaded.")
     return entry, data
+
+
+def _safe_mcp_status(mcp: Any) -> list[dict[str, Any]]:
+    if mcp is not None and hasattr(mcp, "server_status"):
+        try:
+            return list(mcp.server_status())
+        except Exception:  # noqa: BLE001
+            return []
+    return []
+
+
+def _safe_mcp_builtin_count(mcp: Any) -> int:
+    if mcp is not None and hasattr(mcp, "builtin_tool_count"):
+        try:
+            return int(mcp.builtin_tool_count())
+        except Exception:  # noqa: BLE001
+            return 0
+    return 0
 
 
 def _device_name(hass: HomeAssistant, device_id: str | None) -> str | None:
@@ -248,6 +272,20 @@ def _system_fallback_with_panel_schema(options: dict[str, Any]) -> vol.Schema:
             default=options.get(CONF_SHOW_PANEL, DEFAULT_SHOW_PANEL),
         )
     ] = selector.BooleanSelector()
+    schema[
+        vol.Optional(
+            CONF_PANEL_THEME,
+            default=options.get(CONF_PANEL_THEME, DEFAULT_PANEL_THEME),
+        )
+    ] = selector.SelectSelector(
+        selector.SelectSelectorConfig(
+            options=[
+                {"value": PANEL_THEME_STUDIO, "label": "AI Studio (Cyan/Magenta Glas)"},
+                {"value": PANEL_THEME_HA, "label": "Home Assistant (Aktives HA-Design)"},
+            ],
+            mode=selector.SelectSelectorMode.DROPDOWN,
+        )
+    )
     return vol.Schema(schema)
 
 
@@ -671,7 +709,6 @@ async def async_model_health(hass: HomeAssistant, entry, refresh: bool = False) 
     """Check model server reachability & VRAM status (used by binary_sensor & UI)."""
     from datetime import UTC, datetime  # noqa: PLC0415
 
-    from ..exceptions import CannotConnect  # noqa: PLC0415
     from ..providers.openai_compat import async_fetch_models  # noqa: PLC0415
 
     cached = _health_cache.get(entry.entry_id)
@@ -692,7 +729,7 @@ async def async_model_health(hass: HomeAssistant, entry, refresh: bool = False) 
             "models": len(models),
             "ollama": ollama_info,
         }
-    except CannotConnect as exc:
+    except Exception as exc:  # noqa: BLE001
         result = {"reachable": False, "error": str(exc)[:200]}
     history = _health_history.setdefault(entry.entry_id, [])
     history.append(
@@ -755,7 +792,7 @@ async def ws_status(hass, connection, msg):
     entity = data.get("conversation_entity")
     down_until = float(getattr(entity, "_backend_down_until", 0.0) or 0.0)
     mcp = data.get("mcp")
-    servers = mcp.server_status() if mcp is not None else []
+    servers = _safe_mcp_status(mcp)
     voice = data.get("voice_id")
     diary = data.get("diary")
     scheduler = data.get("scheduler")
@@ -767,7 +804,7 @@ async def ws_status(hass, connection, msg):
         {
             "entry_id": entry.entry_id,
             "title": entry.title,
-            "version": str(integration.version or ""),
+            "version": str(getattr(integration, "version", "") or ""),
             "model": entry.options.get(CONF_MODEL),
             "server": urlparse(url).netloc or url,
             "health": await async_model_health(hass, entry, bool(msg.get("refresh"))),
@@ -777,22 +814,34 @@ async def ws_status(hass, connection, msg):
             "offline_for_s": max(0, round(down_until - time.monotonic())),
             "features_off": sorted(features_off(entry.options)),
             "features": sorted(FEATURE_TOOLS),
-            "tools_builtin": mcp.builtin_tool_count() if mcp is not None else 0,
+            "tools_builtin": _safe_mcp_builtin_count(mcp),
             "mcp": {
                 "total": len(servers),
                 "connected": sum(
-                    1 for s in servers if s["state"] in ("connected", "builtin")
+                    1 for s in servers if s.get("state") in ("connected", "builtin")
                 ),
-                "tools": sum(s["tools"] for s in servers),
+                "tools": sum(int(s.get("tools") or 0) for s in servers),
             },
             "memory_on": data.get("memory") is not None,
             "voice": {
                 "enabled": bool(getattr(voice, "enabled", False)),
-                "people": len(voice.profile_summary()) if voice is not None else 0,
+                "people": (
+                    len(voice.profile_summary())
+                    if voice is not None and hasattr(voice, "profile_summary")
+                    else 0
+                ),
                 "error": getattr(voice, "last_error", None),
             },
-            "diary_notes": len(diary.entries()) if diary is not None else 0,
-            "scheduled": len(scheduler.jobs()) if scheduler is not None else 0,
+            "diary_notes": (
+                len(diary.entries())
+                if diary is not None and hasattr(diary, "entries")
+                else 0
+            ),
+            "scheduled": (
+                len(scheduler.jobs())
+                if scheduler is not None and hasattr(scheduler, "jobs")
+                else 0
+            ),
             "activity": act,
             "ai_core": {
                 "enabled": core_cfg["enabled"],
@@ -891,7 +940,6 @@ async def ws_settings_save(hass, connection, msg):
 @websocket_api.require_admin
 @websocket_api.async_response
 async def ws_models(hass, connection, msg):
-    from ..exceptions import CannotConnect  # noqa: PLC0415
     from ..providers.openai_compat import async_fetch_models  # noqa: PLC0415
 
     entry, _data = _loaded(hass, msg.get("entry_id"))
@@ -900,7 +948,7 @@ async def ws_models(hass, connection, msg):
     api_key = msg.get("api_key") or options.get(CONF_API_KEY)
     try:
         models = await async_fetch_models(base_url, api_key)
-    except CannotConnect as exc:
+    except Exception as exc:  # noqa: BLE001
         connection.send_result(msg["id"], {"models": [], "error": str(exc)[:200]})
         return
     connection.send_result(msg["id"], {"models": sorted(models)})
@@ -926,7 +974,7 @@ async def ws_mcp(hass, connection, msg):
     from ..tools.mcp_client import is_own_ha_mcp  # noqa: PLC0415
 
     configs = list(entry.options.get(CONF_MCP_SERVERS, []))
-    status = data["mcp"].server_status() if data.get("mcp") is not None else []
+    status = _safe_mcp_status(data.get("mcp"))
     own = _own_hosts(hass)
     servers = mask_servers(configs)
     for i, server in enumerate(servers):
@@ -936,7 +984,7 @@ async def ws_mcp(hass, connection, msg):
         msg["id"],
         {
             "servers": servers,
-            "builtin_tools": data["mcp"].builtin_tool_count() if data.get("mcp") is not None else 0,
+            "builtin_tools": _safe_mcp_builtin_count(data.get("mcp")),
             "presets": [
                 {
                     "key": key,
@@ -1036,8 +1084,8 @@ def ws_voice(hass, connection, msg):
     except Exception:  # noqa: BLE001
         pass
 
-    persons = mgr.persons()
-    summary = mgr.profile_summary()
+    persons = mgr.persons() if hasattr(mgr, "persons") else {}
+    summary = mgr.profile_summary() if hasattr(mgr, "profile_summary") else {}
     people = []
     for pid, person in sorted(persons.items(), key=lambda kv: str(kv[1].get("name"))):
         counts = summary.get(pid, {})
@@ -1054,11 +1102,12 @@ def ws_voice(hass, connection, msg):
         )
     covered = {g for c in summary.values() for g in c}
     pending: list[str] = []
-    if mgr.enabled:
+    if getattr(mgr, "enabled", False):
         try:
             from ..voice_id import pipelines  # noqa: PLC0415
 
-            pending = list(pipelines.unwrapped_pipelines(hass, entry))
+            if hasattr(pipelines, "unwrapped_pipelines"):
+                pending = list(pipelines.unwrapped_pipelines(hass, entry))
         except Exception:  # noqa: BLE001
             pass
 
@@ -1066,7 +1115,7 @@ def ws_voice(hass, connection, msg):
     connection.send_result(
         msg["id"],
         {
-            "enabled": mgr.enabled,
+            "enabled": bool(getattr(mgr, "enabled", False)),
             "people": people,
             "satellites": [
                 {"device_id": did, "name": name}
@@ -1537,7 +1586,6 @@ async def ws_core_secrets_set(hass, connection, msg):
     )
     if data is not None:
         if msg["key"] == "ADMIN_API_KEY" and msg["value"].strip():
-            # Keep HA's stored key in sync so AI Studio does not lock itself out!
             hass.config_entries.async_update_entry(
                 entry,
                 options={**entry.options, CONF_AI_CORE_API_KEY: msg["value"].strip()},
