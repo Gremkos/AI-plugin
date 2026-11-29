@@ -92,7 +92,7 @@ const icon = (path, size = 17) =>
 
 const STYLE = `
 :host {
-  /* === Alice Core / AI Studio Design Tokens === */
+  /* === AI Studio Glass Design Tokens === */
   --bg-teal: #0b414d;
   --bg-deep: #14172b;
   --bg-violet: #23153c;
@@ -150,7 +150,7 @@ const STYLE = `
 
 /* Header */
 header {
-  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
   padding: 12px 18px; margin-bottom: 14px;
   background: var(--glass); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
   border: 1px solid var(--line); border-radius: 18px;
@@ -172,7 +172,15 @@ select.entry { max-width: 210px; width: auto; }
 .pill {
   display: inline-flex; align-items: center; gap: 7px; padding: 5px 11px; border-radius: 999px;
   font-family: var(--mono); font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase;
-  border: 1px solid var(--line); background: rgba(255, 255, 255, 0.06); white-space: nowrap;
+  border: 1px solid var(--line); background: rgba(255, 255, 255, 0.06); color: var(--text); white-space: nowrap;
+}
+button.pill.theme-btn {
+  cursor: pointer; transition: all 0.16s ease;
+}
+button.pill.theme-btn:hover {
+  border-color: var(--line-hi);
+  background: var(--cyan-dim);
+  color: var(--cyan);
 }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
 .dot.ok { background: var(--lime); box-shadow: 0 0 8px var(--lime); }
@@ -551,6 +559,11 @@ pre.manifest {
   background: var(--secondary-background-color, rgba(127, 127, 127, 0.12));
   color: var(--primary-text-color);
 }
+:host([theme="home_assistant"]) button.pill.theme-btn:hover {
+  border-color: var(--primary-color, #03a9f4);
+  background: var(--cyan-dim);
+  color: var(--primary-color, #03a9f4);
+}
 :host([theme="home_assistant"]) .subtab.on {
   background: var(--cyan-dim);
   border-color: var(--primary-color, #03a9f4);
@@ -615,6 +628,7 @@ class AIStudioPanel extends HTMLElement {
     super();
     this.attachShadow({ mode: "open" });
     this._tab = this._savedTab();
+    this._theme = this._savedTheme();
     this._coreSub = "config"; // config | prompt | security | logs
     this._memSub = "core_buffer"; // core_buffer | core_diary | core_graph | plugin
 
@@ -645,7 +659,9 @@ class AIStudioPanel extends HTMLElement {
     // AI Core Memory state
     this._coreMemSearch = "";
     this._coreBufFilter = "all";
-    this._coreMemData = { total: 0, items: [] };
+    this._coreMemData = null;
+    this._coreMemError = null;
+    this._coreMemReqId = 0;
     this._logFilter = "";
     this._logLevel = "ALL";
 
@@ -691,13 +707,38 @@ class AIStudioPanel extends HTMLElement {
     return "ai_studio";
   }
 
-  _applyTheme(theme) {
-    const resolved = theme === "home_assistant" ? "home_assistant" : "ai_studio";
-    this.setAttribute("theme", resolved);
+  _hasLocalTheme() {
     try {
-      localStorage.setItem("ai_studio_panel_theme", resolved);
+      const t = localStorage.getItem("ai_studio_panel_theme");
+      return t === "ai_studio" || t === "home_assistant";
     } catch (_e) {
-      /* ignore */
+      return false;
+    }
+  }
+
+  _applyTheme(theme, persist = true) {
+    const resolved = theme === "home_assistant" ? "home_assistant" : "ai_studio";
+    this._theme = resolved;
+    this.setAttribute("theme", resolved);
+    if (persist) {
+      try {
+        localStorage.setItem("ai_studio_panel_theme", resolved);
+      } catch (_e) {
+        /* ignore */
+      }
+    }
+    this._renderThemeButton();
+  }
+
+  _renderThemeButton() {
+    const btn = this.shadowRoot?.getElementById("htheme");
+    if (!btn) return;
+    if (this._theme === "home_assistant") {
+      btn.innerHTML = `${icon("M3 10.5L12 3l9 7.5V21h-6v-6H9v6H3z", 13)}HA-Design`;
+      btn.title = "Auf AI Studio Glas-Design umschalten";
+    } else {
+      btn.innerHTML = `${icon("M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8z", 13)}AI Studio`;
+      btn.title = "Auf Home Assistant Design umschalten";
     }
   }
 
@@ -754,8 +795,9 @@ class AIStudioPanel extends HTMLElement {
   }
 
   async _boot() {
-    this._applyTheme(this._savedTheme());
+    this._applyTheme(this._savedTheme(), false);
     this._renderShell();
+    this._renderThemeButton();
     try {
       this._entries = await this._ws("ai_plugin/entries");
       const loaded = this._entries.find((e) => e.loaded);
@@ -804,7 +846,9 @@ class AIStudioPanel extends HTMLElement {
       for (const s of res.sections) sections[s.id] = s;
       this._settings = sections;
       const theme = sections.system_fallback?.values?.panel_theme;
-      if (theme) this._applyTheme(theme);
+      if (theme && !this._hasLocalTheme()) {
+        this._applyTheme(theme, false);
+      }
     } catch (e) {
       this._toast(`Einstellungen: ${e.message || e}`, true);
     }
@@ -866,33 +910,45 @@ class AIStudioPanel extends HTMLElement {
   }
 
   async _loadCoreMemory(rerenderListOnly = false) {
+    const reqId = ++this._coreMemReqId;
+    const sub = this._memSub;
+    this._coreMemError = null;
+
     if (!this._coreEnabled() || !this._coreStatus?.online) {
       this._coreMemData = { total: 0, items: [] };
       if (rerenderListOnly) this._renderCoreMemListOnly();
       else this._renderMain();
       return;
     }
+
     try {
-      if (this._memSub === "core_buffer") {
-        this._coreMemData = await this._ws("ai_plugin/core/memory/buffer", {
+      let data = { total: 0, items: [] };
+      if (sub === "core_buffer") {
+        data = await this._ws("ai_plugin/core/memory/buffer", {
           q: this._coreMemSearch,
           archived: this._coreBufFilter,
           limit: 120,
         });
-      } else if (this._memSub === "core_diary") {
-        this._coreMemData = await this._ws("ai_plugin/core/memory/diary", {
+      } else if (sub === "core_diary") {
+        data = await this._ws("ai_plugin/core/memory/diary", {
           q: this._coreMemSearch,
           limit: 80,
         });
-      } else if (this._memSub === "core_graph") {
-        this._coreMemData = await this._ws("ai_plugin/core/memory/graph", {
+      } else if (sub === "core_graph") {
+        data = await this._ws("ai_plugin/core/memory/graph", {
           q: this._coreMemSearch,
           limit: 200,
         });
       }
+      if (reqId !== this._coreMemReqId || this._memSub !== sub) return;
+      this._coreMemData = data;
     } catch (e) {
-      this._toast(`AI Core Memory: ${e.message || e}`, true);
+      if (reqId !== this._coreMemReqId || this._memSub !== sub) return;
+      this._coreMemData = { total: 0, items: [] };
+      this._coreMemError = e.message || String(e);
+      this._toast(`AI Core Memory: ${this._coreMemError}`, true);
     }
+
     if (rerenderListOnly) this._renderCoreMemListOnly();
     else this._renderMain();
   }
@@ -956,6 +1012,7 @@ class AIStudioPanel extends HTMLElement {
           </div>
           <div class="hspace"></div>
           <span id="entrysel"></span>
+          <button type="button" class="pill theme-btn" id="htheme" data-act="toggle-theme" title="Design wechseln"></button>
           <span class="pill" id="hcore"><span class="dot"></span>Core</span>
           <span class="pill" id="hstatus"><span class="dot"></span>Verbinde</span>
         </header>
@@ -1008,6 +1065,8 @@ class AIStudioPanel extends HTMLElement {
   }
 
   _renderHeaderStatus() {
+    this._renderThemeButton();
+
     const [cls, text] = this._health();
     const el = this.shadowRoot.getElementById("hstatus");
     if (el) el.innerHTML = `<span class="dot ${cls}"></span>${esc(text)}`;
@@ -1213,7 +1272,7 @@ class AIStudioPanel extends HTMLElement {
     if (!this._coreEnabled()) {
       return `<div class="card">
         <h2>AI Core Bridge</h2>
-        <div class="sub">Kein externer AI-Core-Server (z. B. Alice Core) verbunden. Du kannst jederzeit einen eigenen Endpunkt im Tab „AI Core“ anbinden.</div>
+        <div class="sub">Kein externer AI-Core-Server verbunden. Du kannst jederzeit einen eigenen Endpunkt im Tab „AI Core“ anbinden.</div>
         <button class="btn sm" data-tab="aicore">AI Core einrichten</button>
       </div>`;
     }
@@ -1307,12 +1366,12 @@ class AIStudioPanel extends HTMLElement {
       <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"><polyline points="${line}" fill="none" stroke="var(--cyan)" stroke-width="1.6" vector-effect="non-scaling-stroke"/>${fails}</svg></div>`;
   }
 
-  // ── VIEW 2: AI CORE (Endpunkt + volle Kontrolle über server.py) ────────
+  // ── VIEW 2: AI CORE (Endpunkt + volle Kontrolle über AI Core) ──────────
 
   _viewAICore() {
     const connCard = this._sectionCard("ai_core", {
       title: "AI Core Endpunkt-Verbindung (Home Assistant -> Backend)",
-      sub: "Frei wählbarer Endpunkt für Alice Core oder kompatible Server. Der Admin-API-Key bleibt ausschließlich serverseitig in Home Assistant.",
+      sub: "Frei wählbarer Endpunkt für AI Core oder kompatible Server. Der Admin-API-Key bleibt ausschließlich serverseitig in Home Assistant.",
       wide: true,
       after: `
         <div class="row wrap" style="margin-top:12px;">
@@ -1365,7 +1424,7 @@ class AIStudioPanel extends HTMLElement {
       .join("");
 
     return `
-      ${this._coreRestartFields.length ? `<div class="notice amber">Gespeichert! Diese Felder werden erst nach Neustart von Alice Core aktiv: <b>${esc(this._coreRestartFields.join(", "))}</b></div>` : ""}
+      ${this._coreRestartFields.length ? `<div class="notice amber">Gespeichert! Diese Felder werden erst nach Neustart des AI Core aktiv: <b>${esc(this._coreRestartFields.join(", "))}</b></div>` : ""}
       <div class="cols" id="core-cfg-form">
         <div class="card">
           <h2>Ollama &amp; Modelle</h2>
@@ -1498,7 +1557,7 @@ class AIStudioPanel extends HTMLElement {
       <div class="cols-3">
         <div class="card">
           <h2>Endpunkt-Schutz</h2>
-          <div class="sub">Bearer-Schutz direkt auf Alice Core umschalten.</div>
+          <div class="sub">Bearer-Schutz direkt auf AI Core umschalten.</div>
           <div class="list">
             ${[
               ["protect_sleep", "POST /sleep", "Herunterfahren / Standby absichern"],
@@ -1542,7 +1601,7 @@ class AIStudioPanel extends HTMLElement {
         <div class="card">
           <h2>Netzwerk, IP-Whitelist &amp; CORS</h2>
           <div class="trow" style="margin-bottom:10px;">
-            <div><div class="tt">IP-Whitelist aktiv</div><div class="td">Blockiert fremde IPs auf Alice Core</div></div>
+            <div><div class="tt">IP-Whitelist aktiv</div><div class="td">Blockiert fremde IPs auf AI Core</div></div>
             <label class="switch"><input id="cs-ip_whitelist_enabled" type="checkbox" ${c.ip_whitelist_enabled ? "checked" : ""}><i></i></label>
           </div>
           <div class="fg" style="margin-bottom:8px;"><label>Erlaubte IPs / Netze</label><textarea id="cs-ip_whitelist" style="min-height:54px;">${esc((c.ip_whitelist || []).join("\n"))}</textarea></div>
@@ -1610,7 +1669,7 @@ class AIStudioPanel extends HTMLElement {
     return `<div class="cols">
       ${this._sectionCard("provider", {
         title: "Modell-Server (Provider)",
-        sub: "OpenAI-kompatibler Endpunkt (Ollama, Alice Core :8001/v1, LM Studio, llama.cpp…).",
+        sub: "OpenAI-kompatibler Endpunkt (Ollama, AI Core :8001/v1, LM Studio, llama.cpp…).",
       })}
       ${this._sectionCard("llm_settings", {
         title: "Modell-Tuning & Antwortverhalten",
@@ -1701,6 +1760,8 @@ class AIStudioPanel extends HTMLElement {
       return `${tabs}<div class="card"><h2>AI Core offline</h2><div class="notice amber">${esc(this._coreStatus?.error || "AI Core ist nicht erreichbar.")}</div></div>`;
     }
 
+    const countText = this._coreMemData === null ? "Lade…" : `${this._coreMemData.total || 0} Einträge`;
+
     return `${tabs}
       <div class="card">
         <div class="row wrap" style="justify-content:space-between; margin-bottom:10px;">
@@ -1711,7 +1772,7 @@ class AIStudioPanel extends HTMLElement {
               <option value="0" ${this._coreBufFilter === "0" ? "selected" : ""}>Nur offene (🕒)</option>
               <option value="1" ${this._coreBufFilter === "1" ? "selected" : ""}>Nur archivierte (✅)</option>
             </select>` : ""}
-          <span class="chip" id="cm-count">${this._coreMemData?.total || 0} Einträge</span>
+          <span class="chip" id="cm-count">${countText}</span>
           <button class="btn ghost sm" data-act="cm-refresh">Aktualisieren</button>
         </div>
 
@@ -1728,7 +1789,13 @@ class AIStudioPanel extends HTMLElement {
   }
 
   _coreMemListHtml() {
-    const items = this._coreMemData?.items || [];
+    if (this._coreMemError) {
+      return `<div class="notice red">Fehler beim Laden: ${esc(this._coreMemError)}</div>`;
+    }
+    if (this._coreMemData === null) {
+      return `<div class="loading">Lade Einträge…</div>`;
+    }
+    const items = this._coreMemData.items || [];
     if (!items.length) return `<div class="empty">Keine Einträge gefunden.</div>`;
 
     if (this._memSub === "core_buffer") {
@@ -1740,13 +1807,13 @@ class AIStudioPanel extends HTMLElement {
               <div class="t">
                 <span class="chip ${m.archived ? "g" : "a"}">${m.archived ? "✅ Archiviert" : "🕒 Offen"}</span>
                 <b style="color:var(--text); margin:0 6px;">${esc(m.speaker)}</b>
-                #${m.id} · ${esc(m.timestamp || "")}
+                #${esc(m.id)} · ${esc(m.timestamp || "")}
               </div>
               <div>${esc(m.content)}</div>
             </div>
             <div class="row">
-              <button class="btn ghost sm" data-act="cm-buf-tog" data-id="${m.id}">${m.archived ? "Öffnen" : "Archivieren"}</button>
-              <button class="btn danger sm" data-act="cm-buf-del" data-id="${m.id}">Löschen</button>
+              <button class="btn ghost sm" data-act="cm-buf-tog" data-id="${esc(m.id)}">${m.archived ? "Öffnen" : "Archivieren"}</button>
+              <button class="btn danger sm" data-act="cm-buf-del" data-id="${esc(m.id)}">Löschen</button>
             </div>
           </div>`
         )
@@ -1755,16 +1822,18 @@ class AIStudioPanel extends HTMLElement {
 
     if (this._memSub === "core_diary") {
       return items
-        .map(
-          (d) => `
+        .map((d) => {
+          const docId = d.id != null ? String(d.id) : "";
+          const docText = d.document ?? d.text ?? "";
+          return `
           <div class="item">
             <div class="grow">
-              <div class="t">${esc(d.timestamp || "ohne Zeitstempel")} · ID ${esc(String(d.id).slice(0, 10))}</div>
-              <div>${esc(d.document)}</div>
+              <div class="t">${esc(d.timestamp || "ohne Zeitstempel")}${docId ? ` · ID ${esc(docId.slice(0, 10))}` : ""}</div>
+              <div>${esc(docText || "(leerer Eintrag)")}</div>
             </div>
-            <button class="btn danger sm" data-act="cm-diary-del" data-id="${esc(d.id)}">Löschen</button>
-          </div>`
-        )
+            ${docId ? `<button class="btn danger sm" data-act="cm-diary-del" data-id="${esc(docId)}">Löschen</button>` : ""}
+          </div>`;
+        })
         .join("");
     }
 
@@ -1789,7 +1858,10 @@ class AIStudioPanel extends HTMLElement {
   _renderCoreMemListOnly() {
     const list = this.shadowRoot.getElementById("cm-list");
     const cnt = this.shadowRoot.getElementById("cm-count");
-    if (cnt) cnt.textContent = `${this._coreMemData?.total || 0} Einträge`;
+    if (cnt) {
+      cnt.textContent =
+        this._coreMemData === null ? "Lade…" : `${this._coreMemData.total || 0} Einträge`;
+    }
     if (list) list.innerHTML = this._coreMemListHtml();
   }
 
@@ -1853,7 +1925,7 @@ class AIStudioPanel extends HTMLElement {
       ${settings}
       <div class="card">
         <h2>Gespeicherte Fakten (AI Plugin)</h2>
-        <div class="sub">${m.memory_on ? "Fakten pro Person." : "Langzeitgedächtnis ist im Plugin ausgeschaltet (ideal wenn Alice Core das Gedächtnis übernimmt)."}</div>
+        <div class="sub">${m.memory_on ? "Fakten pro Person." : "Langzeitgedächtnis ist im Plugin ausgeschaltet (ideal wenn AI Core das Gedächtnis übernimmt)."}</div>
         ${facts || `<div class="empty">Keine Fakten gespeichert</div>`}${add}
       </div>
       <div class="card">
@@ -2084,6 +2156,7 @@ class AIStudioPanel extends HTMLElement {
       this._edits = {};
       this._mcpEdit = null;
       this._voice = this._memory = this._mcp = null;
+      this._coreMemData = null;
       this._loadAll();
       return;
     }
@@ -2139,7 +2212,7 @@ class AIStudioPanel extends HTMLElement {
     else this._edits[sid][name] = value;
     if (!Object.keys(this._edits[sid]).length) delete this._edits[sid];
     if (sid === "system_fallback" && name === "panel_theme") {
-      this._applyTheme(value);
+      this._applyTheme(value, true);
     }
     this._renderSaveBar();
     this._renderNav();
@@ -2155,6 +2228,10 @@ class AIStudioPanel extends HTMLElement {
 
     if (t.dataset.tab) {
       this._tab = t.dataset.tab;
+      if (this._tab === "memory" && this._memSub !== "plugin") {
+        this._coreMemData = null;
+        this._coreMemError = null;
+      }
       try {
         localStorage.setItem("ai_studio_panel_tab", this._tab);
       } catch (_e) {
@@ -2176,6 +2253,8 @@ class AIStudioPanel extends HTMLElement {
 
     if (t.dataset.memsub) {
       this._memSub = t.dataset.memsub;
+      this._coreMemData = null;
+      this._coreMemError = null;
       this._renderMain();
       await this._loadTabData();
       return;
@@ -2184,6 +2263,13 @@ class AIStudioPanel extends HTMLElement {
     const act = t.dataset.act;
     if (act === "confirm-yes") return this._closeConfirm(true);
     if (act === "confirm-no") return this._closeConfirm(false);
+
+    if (act === "toggle-theme") {
+      const next = this._theme === "home_assistant" ? "ai_studio" : "home_assistant";
+      this._applyTheme(next, true);
+      this._toast(next === "home_assistant" ? "Design: Home Assistant" : "Design: AI Studio Glas");
+      return;
+    }
 
     if (act === "menu") {
       this.dispatchEvent(new Event("hass-toggle-menu", { bubbles: true, composed: true }));
@@ -2207,7 +2293,7 @@ class AIStudioPanel extends HTMLElement {
       }
       setTimeout(() => this._loadAll(), 1600);
     } else if (act === "discard") {
-      this._applyTheme(this._settings?.system_fallback?.values?.panel_theme || "ai_studio");
+      this._applyTheme(this._settings?.system_fallback?.values?.panel_theme || "ai_studio", true);
       this._edits = {};
       this._errors = {};
       if (this._mcp) this._mcpEdit = JSON.parse(JSON.stringify(this._mcp.servers));
@@ -2476,6 +2562,9 @@ class AIStudioPanel extends HTMLElement {
 
     // ── AI Core Memory CRUD ──────────────────────────────────────────────
     else if (act === "cm-refresh") {
+      this._coreMemData = null;
+      this._coreMemError = null;
+      this._renderCoreMemListOnly();
       await this._loadCoreMemory(true);
     } else if (act === "cm-buf-tog") {
       try {

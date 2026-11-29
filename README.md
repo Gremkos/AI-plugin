@@ -2,10 +2,10 @@
   <img src="https://raw.githubusercontent.com/Gremkos/AI-plugin/main/custom_components/ai_plugin/brand/icon@2x.png" alt="AI Plugin" width="128" height="128">
 </p>
 
-<h1 align="center">AI Plugin for Home Assistant (Gremkos Fork)</h1>
+<h1 align="center">AI Plugin &amp; AI Studio for Home Assistant (Gremkos Fork)</h1>
 
 <p align="center">
-  <b>A voice-first conversation agent for Home Assistant, built for local LLMs — extended with Admin-MCP access control, camera vision, Jinja2 To-do prompt injection, offline Assist fallback, ephemeral announcement filtering, and dashboard-ready live timers.</b>
+  <b>A voice-first conversation agent for Home Assistant, built for local LLMs — extended with the unified AI Studio sidebar control center, optional AI Core backend bridge, Admin-MCP access control, camera vision, Jinja2 To-do prompt injection, offline Assist fallback, ephemeral announcement filtering, and dashboard-ready live timers.</b>
 </p>
 
 <p align="center">
@@ -17,6 +17,7 @@
 
 <p align="center">
   <a href="#whats-new-in-this-fork">What's new</a> ·
+  <a href="#ai-studio--optional-ai-core-bridge">AI Studio &amp; AI Core</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#fork-features-in-detail">Fork features</a> ·
   <a href="#entities--services-added-in-this-fork">Entities &amp; Services</a> ·
@@ -29,9 +30,9 @@
 
 > [!NOTE]
 > **Based on the original project by [@bigbabol1](https://github.com/bigbabol1/AI-plugin):**
-> This repository is an actively maintained custom fork of [**bigbabol1/AI-plugin**](https://github.com/bigbabol1/AI-plugin). Huge thanks to [@bigbabol1](https://github.com/bigbabol1) for creating the core architecture, voice pipeline, local Voice-ID, conversation diary, and benchmark suite. The full original documentation is preserved further down in collapsible sections so everything stays in one place.
+> This repository is an actively maintained custom fork of [**bigbabol1/AI-plugin**](https://github.com/bigbabol1/AI-plugin). Huge thanks to [@bigbabol1](https://github.com/bigbabol1) for creating the core architecture, voice pipeline, local Voice-ID, conversation diary, benchmark suite, and the v1.4.0 Control Center &amp; diagnostic entity foundation. The full original documentation is preserved further down in collapsible sections so everything stays in one place.
 
-AI Plugin makes any OpenAI-compatible or Ollama model the **Assist conversation agent** for your home — including Ollama, custom local FastAPI/memory proxies, llama.cpp, LM Studio, OpenAI, and xAI. It handles device control, sensor questions, timers, camera vision, web search, and memory by voice or in text.
+AI Plugin makes any OpenAI-compatible or Ollama model the **Assist conversation agent** for your home — including Ollama, custom local FastAPI/memory proxies (AI Core), llama.cpp, LM Studio, OpenAI, and xAI. It handles device control, sensor questions, timers, camera vision, web search, and memory by voice or in text.
 
 It is designed around a constraint most agents ignore: **a 7–12B model on modest local hardware (8–16 GB VRAM)**. Common commands skip the LLM entirely, prompts stay prefix-cache stable, and strict guardrails prevent hallucinated actions.
 
@@ -39,17 +40,28 @@ It is designed around a constraint most agents ignore: **a 7–12B model on mode
 
 Everything added or refined in **`Gremkos/AI-plugin`** on top of upstream:
 
-- **🔐 Admin-MCP mode & stricter Voice-ID**
+- **🎛️ AI Studio — Unified Sidebar Control Center**
+  - Admin-only **AI Studio** entry right in Home Assistant's sidebar — zero build step, running natively over Home Assistant's WebSocket API (works locally, in the Companion App, and remotely through your existing HA access without exposing any backend port).
+  - **Live telemetry &amp; feed:** Model link health, server latency &amp; reply-time sparklines, Ollama VRAM status, tool &amp; safeguard counters, and a live feed of the last 50 turns (including satellite names, tools used, safeguards triggered, and sentence-trigger automations).
+  - **Tabbed configuration:** Manage Provider/Models, Tuning, Dialog/Vision/Audio, Voice-ID enrollment, Memory, Built-in Tools, Web Search, Admin-MCP, and MCP servers in one place.
+  - **One-click Theme Switcher:** Toggle directly in the header (or under **Dialog → System**) between the custom **AI Studio (Cyan/Magenta Glass)** look and your active native **Home Assistant** theme (light, dark, or custom).
+- **🧠 Optional AI Core Backend Bridge (Endpoint-Agnostic)**
+  - Connect any compatible external **AI Core** server (e.g. a dedicated local FastAPI hybrid-memory / Ollama proxy running on a GPU PC) right inside **AI Studio**.
+  - **Completely optional &amp; flexible:** Freely configure the server URL, custom Admin API prefix (default `/api/admin/v1`), write-only `ADMIN_API_KEY` (stored strictly server-side in Home Assistant — never exposed to the browser), and an optional **Wake-on-LAN MAC address** to wake a sleeping GPU host with one click.
+  - Full remote control when connected: live VRAM load/unload, hot-reload runtime configuration, archiver prompt editor, write-only secrets manager (with automatic key sync on rotation), endpoint protection toggles, live logs, and unified memory browsing/editing (short-term SQLite buffer, ChromaDB diary, and KùzuDB knowledge graph).
+- **📊 Diagnostic Entities**
+  - Adds diagnostic sensors (`last_reply_time`, `turns`, `safeguards`, `next_alarm`) and connectivity binary sensors (`model_server`, `model_loaded` — automatically reading VRAM via AI Core when connected, or directly from Ollama `/api/ps`).
+- **🔐 Admin-MCP mode &amp; stricter Voice-ID**
   - Select authorized admin person(s) under **MCP Servers** so privileged smart-home tools and fast-path shortcuts only execute for verified admins while guests remain safely restricted.
   - Runs local Voice-ID on signed-in Home Assistant Companion App devices whenever an audio clip is buffered.
   - Clears the signed-in user fallback when Voice-ID does not match, preventing misattributed speaker identities.
 - **📝 Dynamic To-Do Prompt Injector (with Jinja2)**
   - Configurable toggle under **Tools** to inject active items (including their `description` fields) from a Home Assistant to-do list directly into the prompt as live rules or context.
   - Supports **Jinja2 templates** inside to-do rules, plus automatic speaker room context and sensor metadata injection.
-- **👁️ Multimodal Camera Vision & Audio Input**
+- **👁️ Multimodal Camera Vision &amp; Audio Input**
   - Built-in **`look_at_camera`** vision tool and multimodal attachment pipeline so the assistant can inspect exposed Home Assistant cameras on demand.
-  - Reorganized **Vision, Audio & Voice** options menu with dedicated toggles for camera vision and multimodal audio input.
-- **⏱️ Fast-Path Timers, Dashboard Live Countdowns & Chimes**
+  - Reorganized **Vision, Audio &amp; Voice** options menu with dedicated toggles for camera vision and multimodal audio input.
+- **⏱️ Fast-Path Timers, Dashboard Live Countdowns &amp; Chimes**
   - **Deterministic timer shortcut (`async_try_timer_shortcut`):** Unambiguous German and English timer commands (*"Nudeln auf fünf Minuten"*, *"Pizza-Timer pausieren"*, *"Alle Timer abbrechen"*, including spoken number words like *"Viertelstunde"* or *"eineinhalb Stunden"*) execute in milliseconds without waking the LLM or cluttering chat history — while intentionally leaving alarms/reminders routed to the assistant.
   - **Dashboard timer mirroring (`timer.ai_plugin_1` .. `timer.ai_plugin_3`):** Mirrors active HA voice timers onto three stable `timer.*` entities with `finishes_at`, giving Mushroom, Tile, Entity, and `button-card` widgets **live second-by-second browser countdowns** with zero recorder spam, plus `sensor.ai_plugin_timers` and interactive services (`ai_plugin.toggle_timer`, `ai_plugin.cancel_timer`).
   - **Announcement chime picker:** Dropdown directly beneath *Announce timers* that auto-discovers audio files from Home Assistant's `/media` directory (or uses the satellite's native preannounce sound), strips duplicate *"Timer"* suffixes from spoken names, and adds a satellite fallback when starting announce-mode timers from browser/text chats.
@@ -57,14 +69,74 @@ Everything added or refined in **`Gremkos/AI-plugin`** on top of upstream:
   - Configurable **ephemeral prefixes** (e.g. `[Durchsage]`) so automated notifications, reminders, and announcements bypass conversation history and diary storage while still being spoken cleanly.
 - **🛟 Offline Fallback to Home Assistant Assist**
   - Automatically falls back to Home Assistant's native Assist intent pipeline whenever the local LLM host is asleep or unreachable, keeping essential smart-home voice commands working 24/7.
-- **📡 Live Assist Status Sensor & Satellite Audio Polish**
+- **📡 Live Assist Status Sensor &amp; Satellite Audio Polish**
   - Publishes **`sensor.ai_plugin_assist_status`** (`idle` / `listening` / `processing` / `responding`) for tablet avatars, LED indicators, and automations — hardened with `try/finally` STT cleanup and a 25 s auto-idle safety reset so it never gets stuck on `listening` after cancelled or empty transcripts.
   - Optional **`auto_ducking`** toggle scoped strictly to voice satellite turns, keeping room music ducked across the full conversation with playback-end tracking.
   - Disables incremental delta streaming on external satellites for reliable TTS playback and wires **`CONF_SELF_ECHO_FILTER`** cleanly so follow-up listening stays active after dropping a self-echo.
   - Optional toggle for **background voice prompt warmup**.
-- **🇩🇪 Full German UI Translation & Direct HACS Tracking**
-  - Complete German options UI translation (`translations/de.json`) and localized fast-path timer confirmations (`i18n/de.yaml` & `i18n/en.yaml`).
+- **🇩🇪 Full German UI Translation &amp; Direct HACS Tracking**
+  - Complete German options UI translation (`translations/de.json`) and localized fast-path timer confirmations (`i18n/de.yaml` &amp; `i18n/en.yaml`).
   - Disabled `zip_release` in `hacs.json` for seamless tracking of the `main` branch via HACS custom repositories.
+
+---
+
+## AI Studio &amp; Optional AI Core Bridge
+
+### What is AI Studio?
+
+**AI Studio** is the built-in admin control center added to Home Assistant's sidebar (`AI Studio`). Instead of clicking through nested options menus, you get a single unified workspace with seven focused tabs:
+
+| Tab | What you manage there |
+|-----|-----------------------|
+| **Studio** | Live model link &amp; latency/reply sparklines, AI Core quick card (VRAM load/unload, archive now, HA sync, Sleep/Wake, Wake-on-LAN), counters, tool/safeguard bars, and the 50-turn live feed |
+| **AI Core** | Optional external AI Core endpoint connection (URL, custom API prefix, write-only API key, WoL MAC) plus full remote management of its config, archiver prompt, secrets, endpoint guards, and live logs |
+| **Model** | LLM provider URL, model picker, context window, reasoning, temperature, `top_p`, max tokens, keep-alive, and timeout |
+| **Dialog** | Camera vision, multimodal audio, voice mode, follow-up listening, auto-ducking, self-echo filter, timer chimes, offline fallback, location bias, and sidebar/theme settings |
+| **Voice** | Local speaker recognition (TitaNet-small) settings, per-person voice enrollment, room coverage, and profile deletion |
+| **Memory** | Separated cleanly into **AI Core** (*Short-term Buffer*, *ChromaDB Diary*, *KùzuDB Knowledge Graph*) and **AI Plugin** (*Saved Facts*, *Plugin Diary*, *Scheduled Alarms &amp; Reminders*) |
+| **Tools** | Built-in features, To-Do prompt injector, web search backends, Admin-MCP access control, and an in-place HTTP/stdio MCP server editor |
+
+You can switch the visual theme at any time using the button in the top-right header (**AI Studio** glass theme vs. **HA-Design**, which automatically inherits your active Home Assistant theme). To hide the sidebar entry completely, toggle **Show AI Studio in sidebar** off under **Dialog → System**.
+
+### What is an "AI Core" (and do I need one)?
+
+**No — AI Core is 100 % optional.** If you connect AI Plugin directly to Ollama, llama.cpp, LM Studio, or a cloud provider, leave **Enable AI Core connection** off and AI Studio works cleanly as a standalone control center for AI Plugin.
+
+An **AI Core** is an external companion/memory backend running on a separate machine (typically your local GPU PC) that sits between Home Assistant and Ollama — for example, a custom FastAPI server providing:
+- Hybrid long-term memory (e.g. SQLite short-term chat buffer + ChromaDB vector/BM25 semantic diary + KùzuDB knowledge graph)
+- An automated background archiver that summarizes conversations and extracts persistent facts
+- Optional local TTS proxying, VRAM warmup/unloading, and host sleep/wake automation
+
+Because AI Studio communicates with your AI Core **exclusively server-side through Home Assistant**:
+1. Your **`ADMIN_API_KEY` never leaves Home Assistant** (never sent to the browser or exposed in frontend code).
+2. You can manage your local GPU server safely **from outside your home network** via Home Assistant without opening any extra ports or tunnels to your PC.
+3. If your AI Core host is shut down or hibernating, AI Studio gracefully shows an offline state and lets you wake it via **Wake-on-LAN** (when a MAC address is configured).
+
+<details>
+<summary><b>Connecting your own AI Core endpoint (compatible Admin API)</b></summary>
+
+<br>
+
+Open **AI Studio → AI Core**, toggle **Enable AI Core connection**, and configure:
+- **AI Core Server URL:** e.g. `http://192.168.178.50:8001`
+- **Admin API Endpoint Prefix:** freely configurable (default: `/api/admin/v1`)
+- **Admin API Key:** Bearer token sent server-side via `Authorization: Bearer <key>`
+- **Wake-on-LAN MAC (optional):** e.g. `AA:BB:CC:DD:EE:FF`
+
+Click **Test connection** to verify reachability against `<prefix>/manifest`, then **Save**.
+
+Any custom backend that implements the following JSON endpoints under the chosen prefix can plug directly into AI Studio:
+- `GET /manifest`, `GET /status`, `GET /logs`
+- `GET /config`, `PATCH /config`, `POST /config/reset-prompt`
+- `GET /secrets`, `PUT /secrets/{key}`, `POST /secrets/rotate-admin-key` *(write-only)*
+- `GET /ollama/models`, `POST /ollama/load`, `POST /ollama/unload`
+- `POST /actions/{archive-now,warmup,push-ha,sleep,wake}`
+- `GET/DELETE /memory/buffer`, `POST /memory/buffer/{id}/toggle-archived`
+- `GET/DELETE /memory/diary`, `GET/POST/DELETE /memory/graph`
+
+</details>
+
+---
 
 ## Quick start
 
@@ -77,7 +149,7 @@ Everything added or refined in **`Gremkos/AI-plugin`** on top of upstream:
 | Backend | Provider URL | API key |
 |---------|--------------|---------|
 | [Ollama](https://ollama.com) *(recommended)* | `http://<host>:11434/v1` | — |
-| Custom Local Proxy (e.g. FastAPI + Ollama) | `http://<host>:<port>/v1` | — |
+| Custom Local Proxy / AI Core (e.g. FastAPI + Ollama) | `http://<host>:<port>/v1` | optional |
 | LM Studio | `http://<host>:1234/v1` | — |
 | llama.cpp server | `http://<host>:8080/v1` | — |
 | OpenAI | `https://api.openai.com/v1` | required |
@@ -94,34 +166,35 @@ Everything added or refined in **`Gremkos/AI-plugin`** on top of upstream:
    [![Open your Home Assistant instance and start setting up AI Plugin.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=ai_plugin)
 
 4. Go to **Settings → Voice assistants**, open your assistant, and set **Conversation agent** to *AI Plugin*.
+5. Open **AI Studio** from your Home Assistant sidebar to monitor status, tweak settings, or optionally connect an **AI Core** backend.
 
-Every setting can be changed later under **Settings → Devices & services → AI Plugin → Configure**.
+Every setting can also still be changed under **Settings → Devices &amp; services → AI Plugin → Configure**.
 
 ## Fork features in detail
 
-### Admin-MCP & speaker access control
+### Admin-MCP &amp; speaker access control
 
-Under **Configure → MCP Servers**, enable **Admin-MCP mode** and pick one or more authorized Home Assistant **Person** entities:
+Under **AI Studio → Tools** (or **Configure → MCP Servers**), enable **Admin-MCP mode** and pick one or more authorized Home Assistant **Person** entities:
 - Verified admins (identified via Companion App login or local Voice-ID) get full access to MCP servers, smart-home controls, and fast-path shortcuts.
 - Unrecognized speakers or guests are kept out of privileged admin tools while still being able to chat normally.
 - If Voice-ID is active and fails to match an enrolled voice, any stale signed-in user fallback is cleared automatically.
 
 ### Dynamic To-Do Prompt Injector (Jinja2)
 
-Under **Configure → Tools**, enable the **To-do prompt injector** and choose a Home Assistant `todo.*` list:
+Under **AI Studio → Tools** (or **Configure → Tools**), enable the **To-do prompt injector** and choose a Home Assistant `todo.*` list:
 - Every open item (summary **and** optional `description` field) is injected into the system prompt on each turn, allowing live rule changes from your dashboard or phone without reloading the integration.
 - **Jinja2 templates** inside to-do items are rendered dynamically before injection, alongside live speaker room context and sensor metadata.
 
-### Camera Vision (`look_at_camera`) & Multimodal Audio
+### Camera Vision (`look_at_camera`) &amp; Multimodal Audio
 
-Under **Configure → Vision, Audio & Voice**:
+Under **AI Studio → Dialog** (or **Configure → Vision, Audio &amp; Voice**):
 - **Camera vision** enables the `look_at_camera` tool and multimodal image attachment pipeline. Ask *"Who is at the front door?"* or *"Is the package here?"* and the plugin captures a live snapshot from the matching exposed `camera.*` entity for vision-capable models (such as Gemma 4).
 - **Audio input** forwards multimodal audio attachments directly to compatible backends.
 
-### Fast-Path Timers, Dashboard Countdowns & Chimes
+### Fast-Path Timers, Dashboard Countdowns &amp; Chimes
 
 1. **Instant voice control (LLM bypass):** Unambiguous commands such as *"Nudeln auf fünf Minuten"*, *"Pizza-Timer auf 10 Minuten"*, *"Timer pausieren"*, *"Pizza-Timer um 2 Minuten verlängern"*, *"Wie lange läuft der Timer noch?"*, or *"Alle Timer abbrechen"* are handled deterministically in `tools/ha_local/timers.py` without invoking the LLM or cluttering conversation history. Replies use concise localized templates in `i18n/de.yaml` and `i18n/en.yaml` (e.g. *"Nudeln auf 5 Minuten, läuft."*). Alarms and reminders (e.g. *"Weck mich in 1 Stunde"*) are intentionally skipped so they stay routed to your assistant or alarm setup.
-2. **Announce mode + custom chime:** Under **Vision, Audio & Voice**, enable **Announce timers instead of on-device ring** and choose a sound in **Timer announcement chime** — the dropdown automatically scans Home Assistant's `/media` folder (`.flac`, `.mp3`, `.wav`, `.ogg`, `.m4a`, `.aac`) and also offers the satellite's built-in preannounce sound. Trailing *"Timer"* suffixes are cleaned so *"Pizza-Timer"* is spoken naturally without repetition.
+2. **Announce mode + custom chime:** Under **Dialog** (or **Vision, Audio &amp; Voice**), enable **Announce timers instead of on-device ring** and choose a sound in **Timer announcement chime** — the dropdown automatically scans Home Assistant's `/media` folder (`.flac`, `.mp3`, `.wav`, `.ogg`, `.m4a`, `.aac`) and also offers the satellite's built-in preannounce sound. Trailing *"Timer"* suffixes are cleaned so *"Pizza-Timer"* is spoken naturally without repetition.
 3. **Live second-by-second dashboard cards:** Active voice timers are mirrored automatically onto `timer.ai_plugin_1` through `timer.ai_plugin_3` (with `friendly_name`, `duration`, `remaining`, and `finishes_at`) plus `sensor.ai_plugin_timers`. Because they use Home Assistant's native `timer.` domain, the browser renders a smooth live countdown with zero database spam.
 
 <details>
@@ -195,7 +268,7 @@ Configure one or more prefixes (comma-separated, e.g. `[Durchsage]`) so automate
 
 If your local LLM host is shut down, hibernating, or unreachable, the plugin catches the connection failure and transparently hands the turn over to Home Assistant's built-in Assist agent so lights, switches, and basic intents keep working even while your GPU server sleeps.
 
-## Entities & Services added in this fork
+## Entities &amp; Services added in this fork
 
 | Entity / Service | Purpose |
 |------------------|---------|
@@ -204,10 +277,14 @@ If your local LLM host is shut down, hibernating, or unreachable, the plugin cat
 | `sensor.ai_plugin_timers` | Count of active/paused voice timers with structured timer details in attributes. |
 | `ai_plugin.toggle_timer` | Pause or resume a mirrored voice timer from the dashboard (`entity_id`, `slot`, or `timer_id`). |
 | `ai_plugin.cancel_timer` | Cancel a mirrored voice timer from the dashboard (`entity_id`, `slot`, or `timer_id`). |
+| `sensor.*_last_reply_time` | Diagnostic sensor tracking the duration (seconds), satellite, and tools used on the last turn. |
+| `sensor.*_turns` &amp; `sensor.*_safeguards` | Persistent diagnostic counters (surviving restarts) for handled turns and safeguard interventions. |
+| `binary_sensor.*_model_server` | Connectivity diagnostic entity showing whether the LLM backend answers and its response time in ms. |
+| `binary_sensor.*_model_loaded` | Diagnostic entity showing whether the configured model is currently loaded in VRAM (via AI Core or Ollama `/api/ps`). |
 
 ---
 
-## Original features & documentation (upstream)
+## Original features &amp; documentation (upstream)
 
 All core features from [**bigbabol1/AI-plugin**](https://github.com/bigbabol1/AI-plugin) remain fully intact in this fork. Expand any section below for the complete original reference, benchmarks, and usage details.
 
@@ -328,7 +405,7 @@ In every mode, the conversation still ends on a close phrase (*"thanks"*, *"bye"
 
 The assistant can tell who is speaking on a voice turn, giving each person their own memory, deciding whose phone *"Where is my phone?"* rings, resolving *"my wife"*, and gating **Admin-MCP** permissions.
 
-**Setup:** Switch it on under **Configure → Voice recognition → Settings → Recognise voices**. Enroll each voice either by saying *"Learn my voice, I am Anna"* to a satellite, or under **Voice recognition → Enroll a voice** (eight short questions; *"stop"* ends early). Add people under **Settings → People** first.
+**Setup:** Switch it on under **AI Studio → Voice** (or **Configure → Voice recognition → Settings → Recognise voices**). Enroll each voice either by saying *"Learn my voice, I am Anna"* to a satellite, or directly from **AI Studio → Voice** (eight short questions; *"stop"* ends early). Add people under **Settings → People** first.
 
 **How it works:**
 - Runs entirely inside Home Assistant on NumPy — no add-on and no cloud.
@@ -409,7 +486,7 @@ Timers count down a length of time. Alarms, reminders, and delayed commands targ
 
 - Saved facts load into a late, cache-stable `[USER FACTS]` block so *"What's my…"* questions answer without a tool round trip.
 - Stored in plain text per HA user at `<config>/.ai_plugin_memory_<user_id>.json` (per person on satellites when Voice-ID is enabled; unknown voices cannot overwrite memory).
-- **Bring your own memory:** Turn off *Long-term memory* under Memory if you use an external memory server or MCP backend — tools, facts block, and rules are cleanly removed while stored files remain untouched on disk.
+- **Bring your own memory:** Turn off *Long-term memory* under Memory if you use an external memory server (such as an AI Core backend) or MCP server — tools, facts block, and rules are cleanly removed while stored files remain untouched on disk.
 
 ### Remembering earlier conversations (Diary)
 
@@ -426,7 +503,7 @@ Timers count down a length of time. Alarms, reminders, and delayed commands targ
 
 ### Switching built-in features off
 
-Under **Configure → Tools**, independently disable timers, alarms/reminders, calendar, messages, announcements, moving music, or find my phone if your home already handles them via custom scripts or MCP servers. Their tools, prompt rules, and shortcuts step aside cleanly.
+Under **AI Studio → Tools** (or **Configure → Tools**), independently disable timers, alarms/reminders, calendar, messages, announcements, moving music, or find my phone if your home already handles them via custom scripts or MCP servers. Their tools, prompt rules, and shortcuts step aside cleanly.
 
 ### AI Tasks for automations
 
@@ -480,15 +557,18 @@ Home Assistant's own Assist tools (`HassTurnOn`, `HassClimateSetTemperature`, `G
 
 | Option | Location | What it does |
 |--------|----------|--------------|
-| Admin-MCP mode &amp; admin persons | MCP Servers | Restricts MCP/admin tools and shortcuts to selected Home Assistant persons |
+| Show AI Studio in sidebar | Dialog → System | Shows or hides the admin-only **AI Studio** sidebar panel |
+| Design / Theme | Header toggle &amp; Dialog → System | Switches between **AI Studio (Cyan/Magenta Glass)** and your active **Home Assistant** theme |
+| AI Core connection (`url`, `api_prefix`, `api_key`, `wol_mac`) | AI Studio → AI Core | Optionally links any external AI Core backend server-side (with write-only key storage &amp; Wake-on-LAN) |
+| Admin-MCP mode &amp; admin persons | Tools → Admin-MCP / MCP Servers | Restricts MCP/admin tools and shortcuts to selected Home Assistant persons |
 | To-do prompt injector | Tools | Injects open items (summary + description, Jinja2-enabled) from a `todo.*` list |
-| Camera vision (`look_at_camera`) | Vision, Audio &amp; Voice | Enables camera inspection tool &amp; multimodal image attachment pipeline |
-| Multimodal audio input | Vision, Audio &amp; Voice | Enables multimodal audio input forwarding |
-| Auto-ducking | Vision, Audio &amp; Voice | Ducks room media players during voice satellite turns until playback finishes |
-| Timer announcement chime | Vision, Audio &amp; Voice | Optional `/media` audio file or satellite default preannounce chime before timer speech |
-| Ephemeral prefixes | Memory / Advanced | Comma-separated prefixes (e.g. `[Durchsage]`) excluded from history &amp; diary |
-| Offline Assist fallback | Advanced | Falls back to native HA Assist when the local LLM host is offline |
-| Background voice prompt warmup | Advanced | Pre-warms Ollama's KV prefix cache in the background |
+| Camera vision (`look_at_camera`) | Dialog / Vision, Audio &amp; Voice | Enables camera inspection tool &amp; multimodal image attachment pipeline |
+| Multimodal audio input | Dialog / Vision, Audio &amp; Voice | Enables multimodal audio input forwarding |
+| Auto-ducking | Dialog / Vision, Audio &amp; Voice | Ducks room media players during voice satellite turns until playback finishes |
+| Timer announcement chime | Dialog / Vision, Audio &amp; Voice | Optional `/media` audio file or satellite default preannounce chime before timer speech |
+| Ephemeral prefixes | Memory | Comma-separated prefixes (e.g. `[Durchsage]`) excluded from history &amp; diary |
+| Offline Assist fallback | Dialog → System | Falls back to native HA Assist when the local LLM host is offline |
+| Background voice prompt warmup | Dialog → System | Pre-warms Ollama's KV prefix cache in the background |
 
 <details>
 <summary><b>All upstream configuration options</b></summary>
@@ -530,12 +610,14 @@ Home Assistant's own Assist tools (`HassTurnOn`, `HassClimateSetTemperature`, `G
 | Symptom | Fix |
 |---------|-----|
 | "Cannot connect" during setup | Ensure the Provider URL ends in `/v1` and is reachable from the HA host. |
-| Local LLM PC is asleep / offline | Enable **Offline Assist fallback** so basic smart-home commands continue via native HA Assist. |
+| AI Studio does not appear in the sidebar | Verify you are logged in as a Home Assistant administrator, **Show AI Studio in sidebar** is enabled, and reload the browser with `Ctrl + F5` after restarting HA. |
+| AI Core shows as offline / unreachable | Use the LAN IP of your AI Core host (not `127.0.0.1`), verify the firewall allows the configured port, and ensure Home Assistant's IP is on the AI Core IP whitelist. |
+| Local LLM PC is asleep / offline | Enable **Offline Assist fallback** for seamless HA Assist voice commands, and optionally set a **Wake-on-LAN MAC** under **AI Studio → AI Core** to wake the PC on demand. |
 | `sensor.ai_plugin_assist_status` stays on `listening` | Update to latest `main` — STT `try/finally` cleanup and the 25 s auto-idle watchdog clear cancelled or empty turns automatically. |
 | Dashboard timer card stays hidden | Ensure **Tools → Timers** is enabled and verify `timer.ai_plugin_1` under Developer Tools → States while a timer is running. |
-| Chime dropdown is empty | Place `.flac`, `.mp3`, or `.wav` files inside Home Assistant's `/media` directory and reopen **Configure → Vision, Audio &amp; Voice**. |
+| Chime dropdown is empty | Place `.flac`, `.mp3`, or `.wav` files inside Home Assistant's `/media` directory and reopen **AI Studio → Dialog**. |
 | Automated announcements clutter chat history | Add your prefix (e.g. `[Durchsage]`) to **Ephemeral prefixes** and start automated prompts with that prefix. |
-| Guest cannot control devices | Expected when **Admin-MCP mode** is active — add the person to the authorized admin list under **MCP Servers** if desired. |
+| Guest cannot control devices | Expected when **Admin-MCP mode** is active — add the person to the authorized admin list under **Tools → Admin-MCP** if desired. |
 | Assistant answers itself in a loop | Enable **Ignore satellite self-echo** or add the device to **Force-end conversations on these satellites**. |
 | Slow first reply after a quiet period | Set **Ollama keep-alive** (`30m` or `-1`) and optionally enable **Background voice prompt warmup**. |
 | Timer LEDs count down with no sound | Enable **Announce timers** (and pick an optional chime). |
@@ -556,10 +638,10 @@ The unit suite runs against stubbed Home Assistant modules with mocked LLM calls
 
 **Adding or editing a language:** Copy `i18n/en.yaml`, keep all template placeholders within the allowed schema (`area`, `label`, `name`, `place`, `time`, `unit`, `val`), and check [`i18n/CONTRIBUTING.md`](custom_components/ai_plugin/i18n/CONTRIBUTING.md).
 
-## License & Credits
+## License &amp; Credits
 
-- **Original project:** [@bigbabol1/AI-plugin](https://github.com/bigbabol1/AI-plugin) — full credit for the foundation, voice architecture, benchmarks, and upstream documentation.
-- **Fork enhancements &amp; maintenance:** [@Gremkos/AI-plugin](https://github.com/Gremkos/AI-plugin).
+- **Original project:** [@bigbabol1/AI-plugin](https://github.com/bigbabol1/AI-plugin) — full credit for the foundation, voice architecture, benchmarks, Control Center base, and upstream documentation.
+- **Fork enhancements &amp; maintenance:** [@Gremkos/AI-plugin](https://github.com/Gremkos/AI-plugin) — AI Studio unified sidebar UI, optional AI Core backend bridge, Admin-MCP, Camera Vision, To-Do Jinja2 injector, fast-path timers, and German UI polish.
 - **License:** [PolyForm Noncommercial 1.0.0](LICENSE). Free to use, change, and share for any noncommercial purpose (home use, hobby projects, study, research, charities, schools, or public bodies). Commercial use requires a separate license.
 - **Voice model:** The optional voice-recognition model in [`voice_model/`](voice_model/) is NVIDIA TitaNet-small under the Apache License 2.0 (see [`voice_model/README.md`](voice_model/README.md)).
 - Release history is in [CHANGELOG.md](CHANGELOG.md).
