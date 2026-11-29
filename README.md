@@ -5,10 +5,11 @@
 <h1 align="center">AI Plugin &amp; AI Studio for Home Assistant (Gremkos Fork)</h1>
 
 <p align="center">
-  <b>A voice-first conversation agent for Home Assistant, built for local LLMs — extended with the unified AI Studio sidebar control center, optional AI Core backend bridge, Admin-MCP access control, camera vision, Jinja2 To-do prompt injection, offline Assist fallback, ephemeral announcement filtering, and dashboard-ready live timers.</b>
+  <b>A voice-first conversation agent for Home Assistant, built for local LLMs — extended with the unified AI Studio sidebar control center, a persistent multimodal Agent chat workspace, optional AI Core backend bridge, Admin-MCP access control, camera vision, Jinja2 To-do prompt injection, offline Assist fallback, ephemeral announcement filtering, and dashboard-ready live timers.</b>
 </p>
 
 <p align="center">
+  <img src="https://img.shields.io/badge/version-1.5.7-18d8df?style=flat-square" alt="Version 1.5.7">
   <a href="https://github.com/Gremkos/AI-plugin/commits/main"><img src="https://img.shields.io/github/last-commit/Gremkos/AI-plugin?style=flat-square&label=last%20commit" alt="Last commit"></a>
   <a href="https://hacs.xyz"><img src="https://img.shields.io/badge/HACS-custom-41BDF5?style=flat-square" alt="HACS custom repository"></a>
   <img src="https://img.shields.io/badge/Home%20Assistant-2025.7%2B-18BCF2?style=flat-square&logo=home-assistant&logoColor=white" alt="Home Assistant 2025.7 or newer">
@@ -17,7 +18,7 @@
 
 <p align="center">
   <a href="#whats-new-in-this-fork">What's new</a> ·
-  <a href="#ai-studio--optional-ai-core-bridge">AI Studio &amp; AI Core</a> ·
+  <a href="#ai-studio--optional-ai-core-bridge">AI Studio &amp; Agent</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#fork-features-in-detail">Fork features</a> ·
   <a href="#entities--services-added-in-this-fork">Entities &amp; Services</a> ·
@@ -40,8 +41,16 @@ It is designed around a constraint most agents ignore: **a 7–12B model on mode
 
 Everything added or refined in **`Gremkos/AI-plugin`** on top of upstream:
 
+- **💬 Persistent Agent Chat Workspace (Multimodal &amp; Live Streaming)**
+  - Toggleable **Agent** button right in the AI Studio header (next to the theme switcher): hides the bottom navigation bar and opens a clean, full-screen chat workspace with a collapsible multi-chat sidebar.
+  - **Synced in Home Assistant:** Conversations are persisted server-side in Home Assistant (`.storage/ai_plugin_agent_chats`), so you can start a chat on your PC and continue seamlessly on your tablet or phone.
+  - **Direct Orchestrator &amp; Admin Identity:** Sends turns directly through the selected AI Plugin instance with your logged-in HA admin `user_id` — smart-home tools, Admin-MCP, and your configured persona work immediately without satellite Voice-ID fallback or unwanted room media ducking.
+  - **Multimodal Image Upload:** Attach up to 4 images per message via **Upload image**, **Drag &amp; Drop**, or **`Ctrl + V`** directly from your clipboard (automatically resized client-side for fast vision analysis).
+  - **Live Streaming, Code Blocks &amp; Telemetry:** Streams replies token-by-token over WebSocket, renders fenced code blocks with an HTTP-safe one-click **Copy** button, and displays exact response time, active model, and called tools below every reply — ideal for testing shortcuts and multi-instance setups (e.g. a dedicated coding pipeline alongside your daily voice assistant).
+  - **Per-Chat Memory Toggle (`[Chat]`):** Flip **Memory** off for any chat to automatically prepend `[Chat]` to outgoing turns, letting AI Core skip diary/graph archiving via its *Ephemeral prefixes* while keeping your short-term chat context intact.
 - **🎛️ AI Studio — Unified Sidebar Control Center**
   - Admin-only **AI Studio** entry right in Home Assistant's sidebar — zero build step, running natively over Home Assistant's WebSocket API (works locally, in the Companion App, and remotely through your existing HA access without exposing any backend port).
+  - **Bilingual UI:** Automatically adapts to German (`de*`) or English based on your Home Assistant user language.
   - **Live telemetry &amp; feed:** Model link health, server latency &amp; reply-time sparklines, Ollama VRAM status, tool &amp; safeguard counters, and a live feed of the last 50 turns (including satellite names, tools used, safeguards triggered, and sentence-trigger automations).
   - **Tabbed configuration:** Manage Provider/Models, Tuning, Dialog/Vision/Audio, Voice-ID enrollment, Memory, Built-in Tools, Web Search, Admin-MCP, and MCP servers in one place.
   - **One-click Theme Switcher:** Toggle directly in the header (or under **Dialog → System**) between the custom **AI Studio (Cyan/Magenta Glass)** look and your active native **Home Assistant** theme (light, dark, or custom).
@@ -84,10 +93,11 @@ Everything added or refined in **`Gremkos/AI-plugin`** on top of upstream:
 
 ### What is AI Studio?
 
-**AI Studio** is the built-in admin control center added to Home Assistant's sidebar (`AI Studio`). Instead of clicking through nested options menus, you get a single unified workspace with seven focused tabs:
+**AI Studio** is the built-in admin control center added to Home Assistant's sidebar (`AI Studio`). Instead of clicking through nested options menus, you get a single unified workspace with seven focused tabs plus a dedicated **Agent** mode:
 
-| Tab | What you manage there |
-|-----|-----------------------|
+| View / Tab | What you manage there |
+|------------|-----------------------|
+| **Agent** *(Header toggle)* | Full-screen persistent chat workspace with multi-chat sidebar, live token streaming, image uploads (button / drag &amp; drop / `Ctrl+V`), code block copy buttons, `[Chat]` memory toggle, and per-turn latency/tool telemetry |
 | **Studio** | Live model link &amp; latency/reply sparklines, AI Core quick card (VRAM load/unload, archive now, HA sync, Sleep/Wake, Wake-on-LAN), counters, tool/safeguard bars, and the 50-turn live feed |
 | **AI Core** | Optional external AI Core endpoint connection (URL, custom API prefix, write-only API key, WoL MAC) plus full remote management of its config, archiver prompt, secrets, endpoint guards, and live logs |
 | **Model** | LLM provider URL, model picker, context window, reasoning, temperature, `top_p`, max tokens, keep-alive, and timeout |
@@ -96,7 +106,7 @@ Everything added or refined in **`Gremkos/AI-plugin`** on top of upstream:
 | **Memory** | Separated cleanly into **AI Core** (*Short-term Buffer*, *ChromaDB Diary*, *KùzuDB Knowledge Graph*) and **AI Plugin** (*Saved Facts*, *Plugin Diary*, *Scheduled Alarms &amp; Reminders*) |
 | **Tools** | Built-in features, To-Do prompt injector, web search backends, Admin-MCP access control, and an in-place HTTP/stdio MCP server editor |
 
-You can switch the visual theme at any time using the button in the top-right header (**AI Studio** glass theme vs. **HA-Design**, which automatically inherits your active Home Assistant theme). To hide the sidebar entry completely, toggle **Show AI Studio in sidebar** off under **Dialog → System**.
+You can switch the visual theme at any time using the button in the top-right header (**AI Studio** glass theme vs. **HA-Design**, which automatically inherits your active Home Assistant theme), or click **Agent** right next to it to jump straight into full-screen chat. When you have multiple AI Plugin instances configured (e.g. a fast 12B voice assistant and a larger 26B coding profile), the header dropdown lets you switch between them live inside the Agent. To hide the sidebar entry completely, toggle **Show AI Studio in sidebar** off under **Dialog → System**.
 
 ### What is an "AI Core" (and do I need one)?
 
@@ -166,7 +176,7 @@ Any custom backend that implements the following JSON endpoints under the chosen
    [![Open your Home Assistant instance and start setting up AI Plugin.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=ai_plugin)
 
 4. Go to **Settings → Voice assistants**, open your assistant, and set **Conversation agent** to *AI Plugin*.
-5. Open **AI Studio** from your Home Assistant sidebar to monitor status, tweak settings, or optionally connect an **AI Core** backend.
+5. Open **AI Studio** from your Home Assistant sidebar to monitor status, tweak settings, chat via **Agent**, or optionally connect an **AI Core** backend.
 
 Every setting can also still be changed under **Settings → Devices &amp; services → AI Plugin → Configure**.
 
@@ -175,7 +185,7 @@ Every setting can also still be changed under **Settings → Devices &amp; servi
 ### Admin-MCP &amp; speaker access control
 
 Under **AI Studio → Tools** (or **Configure → MCP Servers**), enable **Admin-MCP mode** and pick one or more authorized Home Assistant **Person** entities:
-- Verified admins (identified via Companion App login or local Voice-ID) get full access to MCP servers, smart-home controls, and fast-path shortcuts.
+- Verified admins (identified via Companion App login, AI Studio Agent session, or local Voice-ID) get full access to MCP servers, smart-home controls, and fast-path shortcuts.
 - Unrecognized speakers or guests are kept out of privileged admin tools while still being able to chat normally.
 - If Voice-ID is active and fails to match an enrolled voice, any stale signed-in user fallback is cleared automatically.
 
@@ -188,7 +198,7 @@ Under **AI Studio → Tools** (or **Configure → Tools**), enable the **To-do p
 ### Camera Vision (`look_at_camera`) &amp; Multimodal Audio
 
 Under **AI Studio → Dialog** (or **Configure → Vision, Audio &amp; Voice**):
-- **Camera vision** enables the `look_at_camera` tool and multimodal image attachment pipeline. Ask *"Who is at the front door?"* or *"Is the package here?"* and the plugin captures a live snapshot from the matching exposed `camera.*` entity for vision-capable models (such as Gemma 4).
+- **Camera vision** enables the `look_at_camera` tool and multimodal image attachment pipeline. Ask *"Who is at the front door?"* or *"Is the package here?"* and the plugin captures a live snapshot from the matching exposed `camera.*` entity for vision-capable models (such as Gemma 4) — or upload images directly inside the **AI Studio Agent**.
 - **Audio input** forwards multimodal audio attachments directly to compatible backends.
 
 ### Fast-Path Timers, Dashboard Countdowns &amp; Chimes
@@ -559,6 +569,7 @@ Home Assistant's own Assist tools (`HassTurnOn`, `HassClimateSetTemperature`, `G
 |--------|----------|--------------|
 | Show AI Studio in sidebar | Dialog → System | Shows or hides the admin-only **AI Studio** sidebar panel |
 | Design / Theme | Header toggle &amp; Dialog → System | Switches between **AI Studio (Cyan/Magenta Glass)** and your active **Home Assistant** theme |
+| Agent Memory toggle (`[Chat]`) | AI Studio → Agent header | When off, prepends `[Chat]` so AI Core skips archiving the turn while keeping session context |
 | AI Core connection (`url`, `api_prefix`, `api_key`, `wol_mac`) | AI Studio → AI Core | Optionally links any external AI Core backend server-side (with write-only key storage &amp; Wake-on-LAN) |
 | Admin-MCP mode &amp; admin persons | Tools → Admin-MCP / MCP Servers | Restricts MCP/admin tools and shortcuts to selected Home Assistant persons |
 | To-do prompt injector | Tools | Injects open items (summary + description, Jinja2-enabled) from a `todo.*` list |
@@ -611,6 +622,7 @@ Home Assistant's own Assist tools (`HassTurnOn`, `HassClimateSetTemperature`, `G
 |---------|-----|
 | "Cannot connect" during setup | Ensure the Provider URL ends in `/v1` and is reachable from the HA host. |
 | AI Studio does not appear in the sidebar | Verify you are logged in as a Home Assistant administrator, **Show AI Studio in sidebar** is enabled, and reload the browser with `Ctrl + F5` after restarting HA. |
+| Agent forgets follow-up messages when Memory is off | Add `[Chat]` **only** to **AI Core → Ephemeral prefixes**, not to the AI Plugin's own ephemeral prefix option, so in-session chat context stays intact. |
 | AI Core shows as offline / unreachable | Use the LAN IP of your AI Core host (not `127.0.0.1`), verify the firewall allows the configured port, and ensure Home Assistant's IP is on the AI Core IP whitelist. |
 | Local LLM PC is asleep / offline | Enable **Offline Assist fallback** for seamless HA Assist voice commands, and optionally set a **Wake-on-LAN MAC** under **AI Studio → AI Core** to wake the PC on demand. |
 | `sensor.ai_plugin_assist_status` stays on `listening` | Update to latest `main` — STT `try/finally` cleanup and the 25 s auto-idle watchdog clear cancelled or empty turns automatically. |
@@ -641,7 +653,7 @@ The unit suite runs against stubbed Home Assistant modules with mocked LLM calls
 ## License &amp; Credits
 
 - **Original project:** [@bigbabol1/AI-plugin](https://github.com/bigbabol1/AI-plugin) — full credit for the foundation, voice architecture, benchmarks, Control Center base, and upstream documentation.
-- **Fork enhancements &amp; maintenance:** [@Gremkos/AI-plugin](https://github.com/Gremkos/AI-plugin) — AI Studio unified sidebar UI, optional AI Core backend bridge, Admin-MCP, Camera Vision, To-Do Jinja2 injector, fast-path timers, and German UI polish.
+- **Fork enhancements &amp; maintenance:** [@Gremkos/AI-plugin](https://github.com/Gremkos/AI-plugin) — AI Studio unified sidebar UI, persistent multimodal Agent chat, optional AI Core backend bridge, Admin-MCP, Camera Vision, To-Do Jinja2 injector, fast-path timers, and German UI polish.
 - **License:** [PolyForm Noncommercial 1.0.0](LICENSE). Free to use, change, and share for any noncommercial purpose (home use, hobby projects, study, research, charities, schools, or public bodies). Commercial use requires a separate license.
 - **Voice model:** The optional voice-recognition model in [`voice_model/`](voice_model/) is NVIDIA TitaNet-small under the Apache License 2.0 (see [`voice_model/README.md`](voice_model/README.md)).
 - Release history is in [CHANGELOG.md](CHANGELOG.md).
