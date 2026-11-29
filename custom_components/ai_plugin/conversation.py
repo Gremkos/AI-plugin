@@ -20,7 +20,12 @@ from homeassistant.components.conversation import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import Event, HomeAssistant, ServiceCall, callback
-from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er, intent
+from homeassistant.helpers import (
+    area_registry as ar,
+    device_registry as dr,
+    entity_registry as er,
+    intent,
+)
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import async_track_state_change_event
@@ -392,6 +397,38 @@ class AIPluginConversationEntity(conversation.ConversationEntity):
             entry.options.get(CONF_AUTO_DUCKING, DEFAULT_AUTO_DUCKING)
         )
 
+    def _record_activity(
+        self,
+        *,
+        text: str,
+        reply: str,
+        seconds: float,
+        device: str | None = None,
+        kind: str = "answered",
+        tools: list[str] | None = None,
+        safeguards: list[str] | None = None,
+        error: str | None = None,
+        conversation_id: str | None = None,
+    ) -> None:
+        """Send turn telemetry to ActivityLog for the AI Studio live feed and sensors."""
+        activity = (
+            self.hass.data.get(DOMAIN, {})
+            .get(self._entry.entry_id, {})
+            .get("activity")
+        )
+        if activity is not None:
+            activity.record(
+                text=text,
+                reply=reply,
+                seconds=seconds,
+                device=device,
+                kind=kind,
+                tools=tools,
+                safeguards=safeguards,
+                error=error,
+                conversation_id=conversation_id,
+            )
+
     def _self_echo_filter_enabled(self) -> bool:
         """Return True if the satellite self-echo filter option is enabled."""
         return bool(
@@ -499,6 +536,7 @@ class AIPluginConversationEntity(conversation.ConversationEntity):
         self, user_input: ConversationInput, conversation_id: str
     ) -> ConversationResult:
         """Forward the turn to Home Assistant's built-in conversation agent."""
+        started = time.monotonic()
         _LOGGER.debug(
             "AI Plugin offline fallback active -> delegating to conversation.home_assistant"
         )
@@ -524,12 +562,23 @@ class AIPluginConversationEntity(conversation.ConversationEntity):
             expects_follow_up=result.continue_conversation,
             allow_ducking=_should_auto_duck(user_input),
         )
+        self._record_activity(
+            text=user_input.text,
+            reply=speech_plain,
+            seconds=time.monotonic() - started,
+            device=user_input.device_id,
+            kind="offline",
+            conversation_id=conversation_id,
+        )
         return result
 
     async def _async_handle_message(
         self, user_input: ConversationInput, chat_log
     ) -> ConversationResult:
         """Process a user message from HA Assist and return a reply."""
+        turn_started = time.monotonic()
+        recorded_error = False
+
         conversation_id = (
             getattr(chat_log, "conversation_id", None)
             or user_input.conversation_id
@@ -548,6 +597,14 @@ class AIPluginConversationEntity(conversation.ConversationEntity):
                 (user_input.text or "")[:80],
             )
             async_set_assist_status(self.hass, "idle")
+            self._record_activity(
+                text=user_input.text,
+                reply="",
+                seconds=time.monotonic() - turn_started,
+                device=user_input.device_id,
+                kind="echo",
+                conversation_id=conversation_id,
+            )
             empty_response = intent.IntentResponse(language=user_input.language)
             empty_response.async_set_speech("")
             return ConversationResult(
@@ -628,6 +685,16 @@ class AIPluginConversationEntity(conversation.ConversationEntity):
             _LOGGER.error("AI Plugin error processing message: %s", exc)
             _lang = (user_input.language or "en").split("-")[0].lower()
             reply = f"{L.template('err_process', _lang)} ({exc})"
+            recorded_error = True
+            self._record_activity(
+                text=user_input.text,
+                reply=reply,
+                seconds=time.monotonic() - turn_started,
+                device=user_input.device_id,
+                kind="error",
+                error=str(exc),
+                conversation_id=conversation_id,
+            )
         except BaseException:
             async_set_assist_status(self.hass, "idle")
             raise
@@ -672,6 +739,18 @@ class AIPluginConversationEntity(conversation.ConversationEntity):
             expects_follow_up=continue_conversation,
             allow_ducking=can_duck,
         )
+
+        if not recorded_error:
+            self._record_activity(
+                text=user_input.text,
+                reply=reply,
+                seconds=time.monotonic() - turn_started,
+                device=user_input.device_id,
+                kind="answered",
+                tools=list(getattr(self._orchestrator, "last_tools", None) or []),
+                safeguards=list(getattr(self._orchestrator, "last_safeguards", None) or []),
+                conversation_id=conversation_id,
+            )
 
         return ConversationResult(
             response=intent_response,

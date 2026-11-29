@@ -629,3 +629,18 @@ def strip_ephemeral_prefix(text: str, options) -> str:
             rest = stripped[len(prefix):].lstrip(" :\t\n-")
             return rest or text
     return text
+
+# AI Studio sidebar panel & optional AI Core backend connection
+CONF_SHOW_PANEL = "show_panel"
+DEFAULT_SHOW_PANEL = True
+OFFLINE_RETRY_S = 60.0
+
+CONF_AI_CORE_ENABLED = "ai_core_enabled"
+DEFAULT_AI_CORE_ENABLED = False
+CONF_AI_CORE_URL = "ai_core_url"
+DEFAULT_AI_CORE_URL = "http://127.0.0.1:8001"
+CONF_AI_CORE_API_PREFIX = "ai_core_api_prefix"
+DEFAULT_AI_CORE_API_PREFIX = "/api/admin/v1"
+CONF_AI_CORE_API_KEY = "ai_core_api_key"
+CONF_AI_CORE_WOL_MAC = "ai_core_wol_mac"
+DEFAULT_AI_CORE_WOL_MAC = ""

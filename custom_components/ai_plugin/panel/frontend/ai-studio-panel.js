@@ -1,0 +1,2623 @@
+/*
+ * AI Studio — Unified Control Center for AI Plugin & AI Core (Alice Core)
+ *
+ * Plain build-free Web Component for Home Assistant's sidebar.
+ * Talks exclusively to admin-only `ai_plugin/*` websocket commands.
+ * Secrets (including ADMIN_API_KEY) never leave Home Assistant.
+ */
+
+const TABS = [
+  { id: "studio", label: "Studio", icon: "M12 2l8.66 5v10L12 22l-8.66-5V7z" },
+  { id: "aicore", label: "AI Core", icon: "M4 6h16M4 12h16M4 18h16M9 6v12M15 6v12" },
+  { id: "model", label: "Model", icon: "M4 4h16v16H4zM9 9h6v6H9z" },
+  { id: "dialog", label: "Dialog", icon: "M4 5h16v10H8l-4 4z" },
+  { id: "voice", label: "Voice", icon: "M12 3a3 3 0 013 3v6a3 3 0 01-6 0V6a3 3 0 013-3zM5 11a7 7 0 0014 0M12 18v3" },
+  { id: "memory", label: "Memory", icon: "M6 3h12v18l-6-4-6 4z" },
+  { id: "tools", label: "Tools", icon: "M14 6l4 4-8 8H6v-4zM16 4l4 4" },
+];
+
+const PROMPT_PLACEHOLDERS = [
+  "{heute}",
+  "{speaker_rule}",
+  "{existing_knowledge}",
+  "{chat_text}",
+];
+
+const esc = (v) =>
+  String(v ?? "").replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;",
+  }[c]));
+
+const ago = (iso) => {
+  if (!iso) return "";
+  const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+  if (s < 60) return `vor ${Math.round(s)}s`;
+  if (s < 3600) return `vor ${Math.round(s / 60)}m`;
+  if (s < 86400) return `vor ${Math.round(s / 3600)}h`;
+  return `vor ${Math.round(s / 86400)}d`;
+};
+
+const when = (iso) => {
+  if (!iso) return "";
+  const d = new Date(iso);
+  const year = d.getFullYear() !== new Date().getFullYear() ? { year: "numeric" } : {};
+  return d.toLocaleString("de-DE", {
+    weekday: "short",
+    day: "2-digit",
+    month: "short",
+    ...year,
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+};
+
+const dateTime = (iso) => {
+  if (!iso) return "";
+  const d = new Date(iso);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${p(d.getDate())}.${p(d.getMonth() + 1)}.${d.getFullYear()}, ${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+
+const fmtBytes = (bytes) => {
+  if (!bytes || bytes <= 0) return "0 MB";
+  const gb = bytes / (1024 ** 3);
+  if (gb >= 1) return `${gb.toFixed(2)} GB`;
+  return `${Math.round(bytes / (1024 ** 2))} MB`;
+};
+
+const fmtDur = (sec) => {
+  const s = Math.max(0, Math.floor(sec || 0));
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  if (d > 0) return `${d}d ${h}h ${m}m`;
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m ${r}s`;
+  return `${r}s`;
+};
+
+const parseList = (raw) =>
+  String(raw || "")
+    .split(/[\n,]+/)
+    .map((x) => x.trim())
+    .filter(Boolean);
+
+const icon = (path, size = 17) =>
+  `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="${path}"/></svg>`;
+
+const STYLE = `
+:host {
+  /* === Alice Core / AI Studio Design Tokens === */
+  --bg-teal: #0b414d;
+  --bg-deep: #14172b;
+  --bg-violet: #23153c;
+  --bg-plum: #5a1c3f;
+
+  --glass: rgba(15, 22, 36, 0.58);
+  --glass-hi: rgba(20, 29, 48, 0.78);
+  --glass-dark: rgba(8, 12, 22, 0.68);
+  --line: rgba(255, 255, 255, 0.11);
+  --line-hi: rgba(24, 216, 223, 0.38);
+
+  --cyan: #18d8df;
+  --cyan-dim: rgba(24, 216, 223, 0.16);
+  --magenta: #d92b6b;
+  --magenta-hi: #ff6ca4;
+  --magenta-dim: rgba(217, 43, 107, 0.18);
+  --violet: #a290ff;
+  --lime: #2fe68a;
+  --lime-dim: rgba(47, 230, 138, 0.16);
+  --amber: #ffbe3d;
+  --amber-dim: rgba(255, 190, 61, 0.16);
+  --red: #ff5668;
+  --red-dim: rgba(255, 86, 104, 0.18);
+
+  --text: #f2f6fb;
+  --muted: #9eb0c9;
+  --dim: #6f829e;
+  --mono: "Cascadia Code", "Fira Code", Consolas, ui-monospace, monospace;
+  --sans: "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+
+  display: block;
+  height: 100vh;
+  height: 100dvh;
+  overflow-y: auto;
+  overflow-x: hidden;
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 14px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  background:
+    radial-gradient(circle at 10% 8%, rgba(24, 216, 223, 0.25) 0%, transparent 42%),
+    radial-gradient(circle at 90% 14%, rgba(217, 43, 107, 0.32) 0%, transparent 46%),
+    radial-gradient(circle at 38% 92%, rgba(57, 29, 108, 0.55) 0%, transparent 55%),
+    linear-gradient(135deg, var(--bg-teal) 0%, var(--bg-deep) 44%, var(--bg-violet) 72%, var(--bg-plum) 100%);
+  background-attachment: fixed;
+}
+* { box-sizing: border-box; }
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: rgba(0, 0, 0, 0.16); }
+::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.18); border-radius: 99px; }
+::-webkit-scrollbar-thumb:hover { background: rgba(24, 216, 223, 0.45); }
+
+.wrap { max-width: 1360px; margin: 0 auto; padding: 16px 20px 120px; }
+
+/* Header */
+header {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  padding: 12px 18px; margin-bottom: 14px;
+  background: var(--glass); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--line); border-radius: 18px;
+}
+.menu { display: none; background: none; border: 0; color: var(--text); padding: 6px; cursor: pointer; }
+:host([narrow]) .menu { display: inline-flex; }
+.brand-mark {
+  width: 40px; height: 40px; border-radius: 12px; flex: none;
+  background: linear-gradient(135deg, var(--cyan), var(--magenta));
+  display: grid; place-items: center; font-weight: 800; font-size: 16px; color: #08101a;
+  box-shadow: 0 0 18px rgba(24, 216, 223, 0.3); user-select: none;
+}
+.brand h1 { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: 1.5px; text-transform: uppercase; }
+.brand small { display: block; font-size: 11.5px; color: var(--muted); font-family: var(--mono); }
+.hspace { flex: 1; }
+select.entry { max-width: 210px; width: auto; }
+
+/* Pills */
+.pill {
+  display: inline-flex; align-items: center; gap: 7px; padding: 5px 11px; border-radius: 999px;
+  font-family: var(--mono); font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase;
+  border: 1px solid var(--line); background: rgba(255, 255, 255, 0.06); white-space: nowrap;
+}
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+.dot.ok { background: var(--lime); box-shadow: 0 0 8px var(--lime); }
+.dot.cyan { background: var(--cyan); box-shadow: 0 0 8px var(--cyan); }
+.dot.warn { background: var(--amber); box-shadow: 0 0 8px var(--amber); }
+.dot.bad { background: var(--red); box-shadow: 0 0 8px var(--red); }
+
+/* Navigation */
+nav {
+  display: flex; gap: 6px; padding: 6px; border-radius: 16px;
+  background: rgba(10, 14, 26, 0.68); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--line); position: sticky; top: 8px; z-index: 10;
+  overflow-x: auto; scrollbar-width: none;
+}
+nav button {
+  flex: 1 0 auto; display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  background: transparent; border: 1px solid transparent; color: var(--muted);
+  padding: 9px 14px; border-radius: 11px; cursor: pointer;
+  font-family: var(--sans); font-size: 12.5px; font-weight: 600; letter-spacing: 0.04em;
+  transition: all 0.16s ease; white-space: nowrap;
+}
+nav button:hover { color: var(--text); background: rgba(255, 255, 255, 0.07); }
+nav button.on {
+  color: #fff;
+  background: linear-gradient(135deg, rgba(217, 43, 107, 0.82), rgba(154, 30, 86, 0.85));
+  border-color: rgba(255, 130, 178, 0.45);
+  box-shadow: 0 4px 16px rgba(217, 43, 107, 0.32);
+}
+nav .badge { width: 7px; height: 7px; border-radius: 50%; background: var(--cyan); }
+
+/* Layout */
+main { margin-top: 16px; display: grid; gap: 16px; }
+.cols { display: grid; gap: 16px; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+.cols-3 { display: grid; gap: 16px; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; }
+@media (max-width: 1080px) { .cols-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 860px) { .cols, .cols-3 { grid-template-columns: minmax(0, 1fr); } }
+.wide { grid-column: 1 / -1; }
+
+.card {
+  position: relative; border-radius: 18px; padding: 18px; min-width: 0; container-type: inline-size;
+  background: var(--glass); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--line); box-shadow: 0 14px 36px -26px rgba(0, 0, 0, 0.85);
+}
+.card::before {
+  content: ""; position: absolute; left: 18px; right: 18px; top: -1px; height: 1px;
+  background: linear-gradient(90deg, transparent, var(--cyan), transparent); opacity: 0.28;
+}
+.card h2 {
+  margin: 0 0 6px; font-size: 12.5px; font-weight: 700; letter-spacing: 0.12em;
+  text-transform: uppercase; color: var(--cyan); display: flex; align-items: center; gap: 10px;
+}
+.card h2::after { content: ""; flex: 1; height: 1px; background: linear-gradient(90deg, rgba(24,216,223,0.3), transparent); }
+.card .sub { color: var(--muted); font-size: 12.5px; line-height: 1.48; margin: 2px 0 12px; white-space: pre-line; }
+
+/* Subtabs */
+.subtabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 4px; }
+.subtab {
+  padding: 7px 14px; border-radius: 999px; border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.05); color: var(--muted);
+  font-size: 12.5px; font-weight: 600; cursor: pointer; transition: 0.16s;
+}
+.subtab:hover { color: var(--text); border-color: rgba(255, 255, 255, 0.22); }
+.subtab.on { background: var(--cyan-dim); border-color: rgba(24, 216, 223, 0.55); color: var(--cyan); }
+
+/* Hero & Sparks */
+.big { font-size: 20px; font-weight: 700; margin: 4px 0 8px; word-break: break-word; }
+.linkhead { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 4px; }
+.linkhead b { font-family: var(--mono); font-size: 12px; letter-spacing: 0.1em; text-transform: uppercase; }
+.linkgrid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 290px); gap: 16px; align-items: start; }
+@container (max-width: 620px) { .linkgrid { grid-template-columns: minmax(0, 1fr); } }
+.sparks { display: grid; gap: 10px; }
+.spark { padding: 10px 12px; border-radius: 12px; background: rgba(7, 11, 20, 0.5); border: 1px solid var(--line); }
+.spark-t { font-family: var(--mono); font-size: 10.5px; text-transform: uppercase; color: var(--muted); display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 5px; }
+.spark-t span { text-transform: none; color: var(--text); }
+.spark svg { display: block; width: 100%; height: 48px; }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; font-family: var(--mono); font-size: 12px; margin: 0; }
+.kv dt { color: var(--muted); text-transform: uppercase; font-size: 10.5px; padding-top: 2px; }
+.kv dd { margin: 0; color: var(--text); word-break: break-word; }
+
+/* KPI Tiles */
+.tiles { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
+.tile {
+  border-radius: 14px; padding: 13px; background: var(--glass); border: 1px solid var(--line);
+  backdrop-filter: blur(14px);
+}
+.tile b { display: block; font-size: 20px; font-weight: 700; font-family: var(--mono); color: var(--text); }
+.tile span { font-size: 10.5px; letter-spacing: 0.12em; color: var(--muted); text-transform: uppercase; }
+.tile.c b { color: var(--cyan); }
+.tile.a b { color: var(--amber); }
+.tile.m b { color: var(--magenta-hi); }
+
+/* Action Grid */
+.act-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+@container (max-width: 440px) { .act-grid { grid-template-columns: 1fr; } }
+.act-tile {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 3px;
+  padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line);
+  background: rgba(7, 11, 20, 0.48); color: var(--text); cursor: pointer; text-align: left;
+  transition: 0.16s;
+}
+.act-tile:hover:not(:disabled) { border-color: var(--line-hi); background: rgba(24, 216, 223, 0.1); }
+.act-tile.danger:hover:not(:disabled) { border-color: rgba(255, 86, 104, 0.6); background: var(--red-dim); }
+.act-tile strong { font-size: 12.5px; }
+.act-tile span { font-size: 11px; color: var(--muted); }
+
+/* Bars & Feed */
+.bars { display: grid; gap: 8px; }
+.bar { display: grid; grid-template-columns: 140px 1fr 38px; gap: 10px; align-items: center; font-family: var(--mono); font-size: 12px; }
+.bar .track { height: 6px; border-radius: 6px; background: rgba(255, 255, 255, 0.08); overflow: hidden; }
+.bar .fill { height: 100%; border-radius: 6px; background: var(--cyan); }
+.bar.amber .fill { background: var(--amber); }
+.bar em { font-style: normal; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.feed { display: grid; gap: 9px; max-height: 520px; overflow: auto; padding-right: 4px; }
+.turn { border-left: 3px solid var(--cyan); padding: 9px 12px; background: rgba(7, 11, 20, 0.5); border-radius: 0 12px 12px 0; }
+.turn.echo { border-color: var(--dim); opacity: 0.7; }
+.turn.offline { border-color: var(--amber); }
+.turn.error { border-color: var(--red); }
+.turn .meta { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.turn .q { margin: 5px 0 2px; color: #fff; font-weight: 500; }
+.turn .a { color: var(--text); opacity: 0.88; font-size: 13px; }
+.turn .a::before { content: "↳ "; color: var(--cyan); }
+
+/* Chips */
+.chips { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.chip {
+  font-family: var(--mono); font-size: 11px; padding: 3px 9px; border-radius: 999px;
+  border: 1px solid var(--line); color: var(--cyan); background: var(--cyan-dim);
+  white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+}
+.chip.v { color: var(--violet); border-color: rgba(162, 144, 255, 0.35); background: rgba(162, 144, 255, 0.12); }
+.chip.a { color: var(--amber); border-color: rgba(255, 190, 61, 0.4); background: var(--amber-dim); }
+.chip.r { color: var(--red); border-color: rgba(255, 86, 104, 0.45); background: var(--red-dim); }
+.chip.g { color: var(--lime); border-color: rgba(47, 230, 138, 0.4); background: var(--lime-dim); }
+.chip.m { color: var(--magenta-hi); border-color: rgba(217, 43, 107, 0.45); background: var(--magenta-dim); }
+.chip.x { color: var(--muted); background: rgba(255, 255, 255, 0.05); }
+button.chip { cursor: pointer; }
+button.chip.dev.off { color: var(--muted); background: transparent; }
+
+/* Forms */
+.fields { display: grid; gap: 2px; }
+.field {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(180px, 52%); gap: 6px 16px;
+  align-items: center; padding: 10px 0; border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+.field:first-child { border-top: 0; }
+.field.stack { grid-template-columns: 1fr; }
+.field.bool { grid-template-columns: minmax(0, 1fr) auto; }
+@container (max-width: 480px) { .field:not(.bool) { grid-template-columns: minmax(0, 1fr); } }
+.field label { font-weight: 600; font-size: 13px; color: var(--text); }
+.field .help { grid-column: 1 / -1; color: var(--muted); font-size: 11.5px; line-height: 1.45; margin-top: -2px; }
+.field .err { grid-column: 1 / -1; color: var(--red); font-family: var(--mono); font-size: 12px; }
+.field.dirty label::after { content: " ●"; color: var(--magenta-hi); }
+
+.form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+@container (max-width: 520px) { .form-grid { grid-template-columns: 1fr; } }
+.fg { display: flex; flex-direction: column; gap: 5px; }
+.fg.full { grid-column: 1 / -1; }
+.fg label { font-size: 12px; font-weight: 600; color: var(--muted); display: flex; justify-content: space-between; gap: 8px; }
+
+input, select, textarea {
+  width: 100%; font: inherit; font-size: 13px; color: var(--text);
+  background: rgba(7, 11, 20, 0.65); border: 1px solid var(--line);
+  border-radius: 9px; padding: 8px 11px; outline: none; transition: 0.15s;
+}
+textarea { font-family: var(--mono); font-size: 12px; min-height: 140px; resize: vertical; line-height: 1.5; }
+input:focus, select:focus, textarea:focus { border-color: var(--cyan); box-shadow: 0 0 0 3px rgba(24, 216, 223, 0.14); }
+input:disabled, select:disabled, textarea:disabled { opacity: 0.5; cursor: not-allowed; }
+select option { background: #101627; color: var(--text); }
+.mono { font-family: var(--mono); }
+.row { display: flex; gap: 8px; align-items: center; }
+.row > * { min-width: 0; }
+.row.wrap { flex-wrap: wrap; }
+input[type=range] { -webkit-appearance: none; appearance: none; height: 4px; padding: 0; border: 0; background: rgba(24, 216, 223, 0.35); border-radius: 4px; }
+input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 15px; height: 15px; border-radius: 50%; background: var(--cyan); cursor: pointer; }
+input.num { width: 92px; flex: none; font-family: var(--mono); text-align: right; }
+.unit { font-family: var(--mono); color: var(--muted); font-size: 11.5px; }
+
+/* Toggle Switch */
+.switch { justify-self: end; position: relative; width: 46px; height: 24px; flex: none; display: inline-block; }
+.switch input { opacity: 0; width: 100%; height: 100%; margin: 0; position: absolute; cursor: pointer; z-index: 1; }
+.switch i { position: absolute; inset: 0; border-radius: 99px; background: rgba(255, 255, 255, 0.14); border: 1px solid var(--line); transition: 0.2s; }
+.switch i::after { content: ""; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: #fff; transition: 0.2s; }
+.switch input:checked + i { background: linear-gradient(135deg, var(--cyan), #0da8b8); border-color: rgba(24, 216, 223, 0.65); }
+.switch.mag input:checked + i { background: linear-gradient(135deg, var(--magenta), #a61e52); border-color: rgba(217, 43, 107, 0.65); }
+.switch input:checked + i::after { left: 24px; }
+
+.trow {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 9px 12px; border-radius: 12px; background: rgba(7, 11, 20, 0.45); border: 1px solid var(--line);
+}
+.trow .tt { font-weight: 600; font-size: 13px; }
+.trow .td { font-size: 11.5px; color: var(--muted); }
+
+/* Buttons */
+button.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  font-family: var(--sans); font-size: 12.5px; font-weight: 600;
+  color: #fff; padding: 8px 14px; border-radius: 9px; cursor: pointer;
+  border: 1px solid rgba(24, 216, 223, 0.5);
+  background: linear-gradient(135deg, rgba(24, 216, 223, 0.28), rgba(14, 152, 168, 0.36));
+  transition: 0.16s; white-space: nowrap;
+}
+button.btn:hover:not(:disabled) { background: linear-gradient(135deg, rgba(24, 216, 223, 0.42), rgba(14, 152, 168, 0.52)); transform: translateY(-1px); }
+button.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+button.btn.ghost { background: rgba(255, 255, 255, 0.06); border-color: var(--line); color: var(--text); }
+button.btn.ghost:hover:not(:disabled) { background: rgba(255, 255, 255, 0.13); }
+button.btn.mag { background: linear-gradient(135deg, rgba(217, 43, 107, 0.78), rgba(164, 24, 80, 0.84)); border-color: rgba(255, 118, 168, 0.5); }
+button.btn.danger { background: var(--red-dim); border-color: rgba(255, 86, 104, 0.5); color: #ffc6ce; }
+button.btn.sm { padding: 5px 10px; font-size: 11.5px; }
+button.x { background: none; border: 0; color: var(--muted); cursor: pointer; padding: 4px 7px; border-radius: 6px; font-size: 16px; line-height: 1; }
+button.x:hover { color: var(--red); background: var(--red-dim); }
+button.x.edit:hover { color: var(--cyan); background: var(--cyan-dim); }
+
+/* Lists & Items */
+.list { display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr); }
+.scroll-list { max-height: 58vh; overflow-y: auto; padding-right: 4px; }
+.item {
+  display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px;
+  border-radius: 12px; background: rgba(7, 11, 20, 0.48); border: 1px solid var(--line);
+}
+.item .grow { flex: 1; min-width: 0; word-break: break-word; white-space: pre-wrap; }
+.item .t { color: var(--muted); font-family: var(--mono); font-size: 11px; margin-bottom: 3px; }
+.owner { font-family: var(--mono); font-size: 11px; letter-spacing: 0.15em; text-transform: uppercase; color: var(--violet); margin: 12px 0 6px; }
+.addfact { display: grid; grid-template-columns: minmax(0, 150px) minmax(0, 1fr) auto; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+@container (max-width: 470px) { .addfact { grid-template-columns: 1fr; } }
+
+/* Voice People */
+.people { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); }
+.person { border-radius: 14px; padding: 14px; background: rgba(7, 11, 20, 0.5); border: 1px solid var(--line); display: grid; gap: 10px; }
+.person .head { display: flex; align-items: center; gap: 12px; }
+.avatar {
+  width: 40px; height: 40px; border-radius: 11px; display: grid; place-items: center;
+  font-weight: 800; font-size: 16px; color: #09101a;
+  background: linear-gradient(135deg, var(--cyan), var(--magenta));
+}
+.avatar.off { background: rgba(255, 255, 255, 0.08); color: var(--muted); }
+
+/* MCP Servers */
+.server { border-radius: 14px; padding: 14px; background: rgba(7, 11, 20, 0.5); border: 1px solid var(--line); display: grid; gap: 10px; }
+.server .top { display: flex; gap: 8px; align-items: center; }
+.server .top .grow { flex: 1; min-width: 0; font-family: var(--mono); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.envrow { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; }
+.combo { position: relative; }
+.menu-list {
+  position: absolute; z-index: 20; left: 0; right: 0; top: calc(100% + 5px); max-height: 280px; overflow: auto;
+  background: #0d1324; border: 1px solid var(--line-hi); border-radius: 12px; padding: 6px;
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.65); display: grid; gap: 2px;
+}
+.menu-list button {
+  text-align: left; background: none; border: 0; color: var(--text); padding: 7px 10px; border-radius: 8px;
+  cursor: pointer; font-family: var(--mono); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.menu-list button:hover { background: var(--cyan-dim); }
+.menu-list button.on { color: var(--cyan); }
+.menu-list button.rescan { color: var(--muted); border-top: 1px solid var(--line); margin-top: 4px; }
+
+/* Logs & Notice */
+.logbox {
+  background: rgba(6, 9, 16, 0.72); border: 1px solid var(--line); border-radius: 12px;
+  padding: 10px 12px; font-family: var(--mono); font-size: 12px; height: 55vh; overflow: auto;
+  display: flex; flex-direction: column; gap: 4px;
+}
+.lline { display: flex; gap: 8px; word-break: break-word; }
+.lline .ts { color: var(--dim); flex: none; }
+.lline .tg { color: var(--cyan); font-weight: 700; flex: none; }
+.lline.WARN .tg, .lline.WARN .mg { color: var(--amber); }
+.lline.ERROR .tg, .lline.ERROR .mg { color: var(--red); }
+
+.notice { padding: 11px 14px; border-radius: 12px; border: 1px solid var(--line); background: rgba(7, 11, 20, 0.5); font-size: 12.5px; }
+.notice.amber { background: var(--amber-dim); border-color: rgba(255, 190, 61, 0.45); color: #ffe5ad; }
+.notice.cyan { background: var(--cyan-dim); border-color: rgba(24, 216, 223, 0.45); color: #d5feff; }
+.notice.red { background: var(--red-dim); border-color: rgba(255, 86, 104, 0.5); color: #ffd2d8; }
+
+.triplet { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border-radius: 12px; background: rgba(7, 11, 20, 0.48); border: 1px solid var(--line); }
+.tflow { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; font-size: 13px; }
+.tnode { padding: 3px 9px; border-radius: 6px; background: rgba(255, 255, 255, 0.09); font-weight: 600; }
+.trel { padding: 3px 9px; border-radius: 99px; background: var(--cyan-dim); color: var(--cyan); font-family: var(--mono); font-size: 11.5px; font-weight: 600; }
+
+/* Save Bar, Toast, Confirm Modal */
+.savebar {
+  position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 30;
+  display: flex; align-items: center; gap: 12px; padding: 10px 14px 10px 18px; border-radius: 16px;
+  background: rgba(12, 17, 30, 0.94); border: 1px solid var(--line-hi);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.6); backdrop-filter: blur(16px);
+  font-size: 12.5px; max-width: calc(100vw - 24px);
+}
+.savebar span { color: var(--magenta-hi); font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; }
+.toast {
+  position: fixed; right: 18px; top: 18px; z-index: 50; padding: 11px 16px; border-radius: 12px;
+  background: rgba(12, 17, 30, 0.96); border: 1px solid var(--line-hi); font-size: 12.5px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55); max-width: 390px;
+}
+.toast.bad { border-color: rgba(255, 86, 104, 0.65); color: #ffd4da; }
+.overlay {
+  position: fixed; inset: 0; z-index: 60; background: rgba(6, 10, 18, 0.76);
+  backdrop-filter: blur(12px); display: grid; place-items: center; padding: 20px;
+}
+.modal {
+  width: 100%; max-width: 430px; background: rgba(14, 20, 34, 0.95);
+  border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 18px; padding: 22px;
+  display: grid; gap: 14px; box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+}
+.modal h3 { margin: 0; font-size: 17px; }
+.small { font-size: 12px; color: var(--muted); }
+.empty { color: var(--muted); font-family: var(--mono); font-size: 12px; padding: 18px 0; text-align: center; }
+.loading { display: grid; place-items: center; min-height: 220px; font-family: var(--mono); letter-spacing: 0.22em; color: var(--cyan); text-transform: uppercase; font-size: 12px; }
+pre.manifest {
+  background: rgba(6, 9, 16, 0.72); border: 1px solid var(--line); border-radius: 12px;
+  padding: 12px; font-family: var(--mono); font-size: 11.5px; max-height: 280px; overflow: auto; color: #bdf6fa; margin: 0;
+}
+
+@media (max-width: 600px) {
+  .wrap { padding: 10px 10px 110px; }
+  .brand small { display: none; }
+  nav button { padding: 8px 10px; font-size: 11.5px; }
+}
+`;
+
+class AIStudioPanel extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._tab = this._savedTab();
+    this._coreSub = "config"; // config | prompt | security | logs
+    this._memSub = "core_buffer"; // core_buffer | core_diary | core_graph | plugin
+
+    this._entryId = null;
+    this._entries = [];
+    this._status = null;
+    this._settings = null;
+    this._edits = {};
+    this._errors = {};
+
+    this._voice = null;
+    this._memory = null;
+    this._mcp = null;
+    this._mcpEdit = null;
+    this._models = null;
+
+    // AI Core state
+    this._coreStatus = null;
+    this._coreConfig = null;
+    this._coreRestartFields = [];
+    this._coreSecrets = null;
+    this._coreLogs = [];
+    this._coreModels = [];
+    this._coreManifest = null;
+    this._coreTestResult = null;
+    this._rotatedKey = null;
+
+    // AI Core Memory state
+    this._coreMemSearch = "";
+    this._coreBufFilter = "all";
+    this._coreMemData = { total: 0, items: [] };
+    this._logFilter = "";
+    this._logLevel = "ALL";
+
+    this._busy = false;
+    this._started = false;
+    this._confirmResolve = null;
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    if (!this._started) {
+      this._started = true;
+      this._boot();
+    }
+  }
+  get hass() {
+    return this._hass;
+  }
+  set narrow(v) {
+    this.toggleAttribute("narrow", !!v);
+  }
+  set panel(_v) {}
+  set route(_v) {}
+
+  connectedCallback() {
+    this._timer = setInterval(() => this._tick(), 5000);
+    this._vis = () => document.visibilityState === "visible" && this._tick();
+    document.addEventListener("visibilitychange", this._vis);
+  }
+
+  disconnectedCallback() {
+    clearInterval(this._timer);
+    document.removeEventListener("visibilitychange", this._vis);
+  }
+
+  _savedTab() {
+    try {
+      const t = localStorage.getItem("ai_studio_panel_tab");
+      if (TABS.some((x) => x.id === t)) return t;
+    } catch (_e) {
+      /* ignore */
+    }
+    return "studio";
+  }
+
+  _ws(type, data = {}) {
+    const msg = { type, ...data };
+    const noEntry = new Set([
+      "ai_plugin/entries",
+      "ai_plugin/mcp/preset",
+      "ai_plugin/memory/forget",
+      "ai_plugin/memory/edit",
+    ]);
+    if (this._entryId && !("entry_id" in msg) && !noEntry.has(type)) {
+      msg.entry_id = this._entryId;
+    }
+    return this._hass.callWS(msg);
+  }
+
+  _confirm(title, text, okLabel = "Bestätigen", danger = false) {
+    return new Promise((resolve) => {
+      this._confirmResolve = resolve;
+      const box = this.shadowRoot.getElementById("modal-slot");
+      box.innerHTML = `
+        <div class="overlay">
+          <div class="modal">
+            <h3>${esc(title)}</h3>
+            <div class="small" style="font-size:13.5px; color:var(--text);">${esc(text)}</div>
+            <div class="row" style="justify-content:flex-end;">
+              <button class="btn ghost sm" data-act="confirm-no">Abbrechen</button>
+              <button class="btn ${danger ? "danger" : "mag"} sm" data-act="confirm-yes">${esc(okLabel)}</button>
+            </div>
+          </div>
+        </div>`;
+    });
+  }
+
+  _closeConfirm(answer) {
+    const box = this.shadowRoot.getElementById("modal-slot");
+    if (box) box.innerHTML = "";
+    if (this._confirmResolve) {
+      const fn = this._confirmResolve;
+      this._confirmResolve = null;
+      fn(answer);
+    }
+  }
+
+  async _boot() {
+    this._renderShell();
+    try {
+      this._entries = await this._ws("ai_plugin/entries");
+      const loaded = this._entries.find((e) => e.loaded);
+      this._entryId = (loaded || this._entries[0] || {}).entry_id || null;
+    } catch (e) {
+      this._fatal(e);
+      return;
+    }
+    if (!this._entryId || !this._entries.some((e) => e.loaded)) {
+      this._fatal({
+        message: "Keine geladene AI-Plugin-Instanz gefunden. Prüfe Einstellungen → Geräte & Dienste.",
+      });
+      return;
+    }
+    await this._loadAll();
+  }
+
+  async _loadAll() {
+    await Promise.all([this._loadStatus(), this._loadSettings(), this._loadCoreStatus()]);
+    if (!this._coreEnabled() && this._memSub.startsWith("core_")) {
+      this._memSub = "plugin";
+    }
+    this._render();
+    this._loadTabData();
+  }
+
+  _coreEnabled() {
+    return Boolean(this._status?.ai_core?.enabled);
+  }
+
+  async _loadStatus() {
+    try {
+      this._status = await this._ws("ai_plugin/status");
+    } catch (e) {
+      this._status = { error: e.message || String(e) };
+    }
+  }
+
+  async _loadSettings() {
+    try {
+      const res = await this._ws("ai_plugin/settings", { language: this._hass.language });
+      const sections = {};
+      for (const s of res.sections) sections[s.id] = s;
+      this._settings = sections;
+    } catch (e) {
+      this._toast(`Einstellungen: ${e.message || e}`, true);
+    }
+  }
+
+  async _loadCoreStatus() {
+    try {
+      this._coreStatus = await this._ws("ai_plugin/core/status");
+    } catch (e) {
+      this._coreStatus = { enabled: this._coreEnabled(), online: false, error: e.message || String(e) };
+    }
+  }
+
+  async _loadCoreDetails() {
+    await this._loadCoreStatus();
+    if (!this._coreStatus?.online) {
+      this._renderMain();
+      return;
+    }
+    const jobs = [];
+    if (this._coreSub === "config" || this._coreSub === "prompt" || this._coreSub === "security") {
+      jobs.push(
+        this._ws("ai_plugin/core/config")
+          .then((r) => {
+            this._coreConfig = r.config;
+          })
+          .catch(() => {})
+      );
+    }
+    if (this._coreSub === "config") {
+      jobs.push(
+        this._ws("ai_plugin/core/ollama/models")
+          .then((r) => {
+            this._coreModels = r.installed || [];
+          })
+          .catch(() => {})
+      );
+    }
+    if (this._coreSub === "security") {
+      jobs.push(
+        this._ws("ai_plugin/core/secrets")
+          .then((r) => {
+            this._coreSecrets = r.secrets || {};
+          })
+          .catch(() => {})
+      );
+    }
+    if (this._coreSub === "logs") {
+      jobs.push(
+        this._ws("ai_plugin/core/logs", { limit: 180 })
+          .then((r) => {
+            this._coreLogs = r.entries || [];
+          })
+          .catch(() => {})
+      );
+    }
+    await Promise.all(jobs);
+    this._renderMain();
+  }
+
+  async _loadCoreMemory(rerenderListOnly = false) {
+    if (!this._coreEnabled() || !this._coreStatus?.online) {
+      this._coreMemData = { total: 0, items: [] };
+      if (rerenderListOnly) this._renderCoreMemListOnly();
+      else this._renderMain();
+      return;
+    }
+    try {
+      if (this._memSub === "core_buffer") {
+        this._coreMemData = await this._ws("ai_plugin/core/memory/buffer", {
+          q: this._coreMemSearch,
+          archived: this._coreBufFilter,
+          limit: 120,
+        });
+      } else if (this._memSub === "core_diary") {
+        this._coreMemData = await this._ws("ai_plugin/core/memory/diary", {
+          q: this._coreMemSearch,
+          limit: 80,
+        });
+      } else if (this._memSub === "core_graph") {
+        this._coreMemData = await this._ws("ai_plugin/core/memory/graph", {
+          q: this._coreMemSearch,
+          limit: 200,
+        });
+      }
+    } catch (e) {
+      this._toast(`AI Core Memory: ${e.message || e}`, true);
+    }
+    if (rerenderListOnly) this._renderCoreMemListOnly();
+    else this._renderMain();
+  }
+
+  async _loadTabData() {
+    const t = this._tab;
+    try {
+      if (t === "aicore") {
+        await this._loadCoreDetails();
+        return;
+      }
+      if (t === "voice") this._voice = await this._ws("ai_plugin/voice");
+      if (t === "memory") {
+        await this._loadCoreStatus();
+        if (this._memSub === "plugin") {
+          this._memory = await this._ws("ai_plugin/memory");
+        } else {
+          await this._loadCoreMemory(false);
+          return;
+        }
+      }
+      if (t === "tools" && !this._mcpEdit) {
+        this._mcp = await this._ws("ai_plugin/mcp");
+        this._mcpEdit = JSON.parse(JSON.stringify(this._mcp.servers));
+      }
+    } catch (e) {
+      this._toast(e.message || String(e), true);
+    }
+    this._renderMain();
+  }
+
+  async _tick() {
+    if (document.visibilityState !== "visible" || !this._entryId || this._busy) return;
+    if (this._tab === "studio") {
+      await Promise.all([this._loadStatus(), this._loadCoreStatus()]);
+      this._renderMain();
+      this._renderHeaderStatus();
+    } else if (this._tab === "aicore" && this._coreSub === "logs" && this._coreEnabled()) {
+      try {
+        const r = await this._ws("ai_plugin/core/logs", { limit: 180 });
+        this._coreLogs = r.entries || [];
+        this._renderCoreLogsOnly();
+      } catch (_e) {
+        /* ignore transient poll error */
+      }
+    }
+  }
+
+  // ── Shell & Header ─────────────────────────────────────────────────────
+
+  _renderShell() {
+    this.shadowRoot.innerHTML = `
+      <style>${STYLE}</style>
+      <div class="wrap">
+        <header>
+          <button class="menu" data-act="menu" title="Menü">${icon("M3 6h18M3 12h18M3 18h18", 22)}</button>
+          <div class="brand-mark">AI</div>
+          <div class="brand">
+            <h1>AI Studio</h1>
+            <small id="sub">AI Plugin &amp; AI Core Control Center</small>
+          </div>
+          <div class="hspace"></div>
+          <span id="entrysel"></span>
+          <span class="pill" id="hcore"><span class="dot"></span>Core</span>
+          <span class="pill" id="hstatus"><span class="dot"></span>Verbinde</span>
+        </header>
+        <nav id="nav"></nav>
+        <main id="main"><div class="loading">Initialisiere AI Studio…</div></main>
+      </div>
+      <div id="savebar"></div>
+      <div id="toast"></div>
+      <div id="modal-slot"></div>`;
+    const root = this.shadowRoot;
+    root.addEventListener("click", (e) => this._onClick(e));
+    root.addEventListener("input", (e) => this._onInput(e, false));
+    root.addEventListener("change", (e) => this._onInput(e, true));
+  }
+
+  _fatal(e) {
+    this.shadowRoot.getElementById("main").innerHTML =
+      `<div class="card"><h2>Offline</h2><div class="sub">${esc(e.message || e)}</div></div>`;
+  }
+
+  _render() {
+    this._renderNav();
+    this._renderHeaderStatus();
+    this._renderMain();
+  }
+
+  _renderNav() {
+    const nav = this.shadowRoot.getElementById("nav");
+    nav.innerHTML = TABS.map((t) => {
+      const dirty = this._tabDirty(t.id);
+      return `<button data-tab="${t.id}" class="${this._tab === t.id ? "on" : ""}">${icon(t.icon, 16)}${t.label}${dirty ? '<span class="badge"></span>' : ""}</button>`;
+    }).join("");
+    const sel = this.shadowRoot.getElementById("entrysel");
+    if (this._entries.length > 1) {
+      sel.innerHTML = `<select class="entry" data-act="entry">${this._entries
+        .map((e) => `<option value="${esc(e.entry_id)}" ${e.entry_id === this._entryId ? "selected" : ""}>${esc(e.title)}</option>`)
+        .join("")}</select>`;
+    } else {
+      sel.innerHTML = "";
+    }
+  }
+
+  _health() {
+    const s = this._status;
+    if (!s || s.error) return ["bad", "Kein Link"];
+    if (s.offline_for_s > 0) return ["warn", "Assist Fallback"];
+    if (!s.health || !s.health.reachable) return ["bad", "Modell Offline"];
+    if (s.health.model_listed === false) return ["warn", "Modell fehlt"];
+    return ["ok", "Online"];
+  }
+
+  _renderHeaderStatus() {
+    const [cls, text] = this._health();
+    const el = this.shadowRoot.getElementById("hstatus");
+    if (el) el.innerHTML = `<span class="dot ${cls}"></span>${esc(text)}`;
+
+    const cel = this.shadowRoot.getElementById("hcore");
+    if (cel) {
+      if (!this._coreEnabled()) {
+        cel.innerHTML = `<span class="dot"></span>Core Aus`;
+      } else if (this._coreStatus?.online) {
+        const ol = this._coreStatus.data?.ollama;
+        const label = ol?.active_model_loaded ? "Core · VRAM" : "Core · Online";
+        cel.innerHTML = `<span class="dot cyan"></span>${label}`;
+      } else {
+        cel.innerHTML = `<span class="dot warn"></span>Core Schläft`;
+      }
+    }
+
+    const sub = this.shadowRoot.getElementById("sub");
+    if (sub && this._status) {
+      const ver = this._status.version ? `v${this._status.version}` : "";
+      const mod = this._status.model || "kein Modell";
+      sub.textContent = `${mod}${ver ? ` · ${ver}` : ""}`;
+    }
+  }
+
+  _renderMain() {
+    const main = this.shadowRoot.getElementById("main");
+    if (!main || !this._settings) return;
+    const scrollY = this.scrollTop;
+    const views = {
+      studio: () => this._viewStudio(),
+      aicore: () => this._viewAICore(),
+      model: () => this._viewModel(),
+      dialog: () => this._viewDialog(),
+      voice: () => this._viewVoice(),
+      memory: () => this._viewMemory(),
+      tools: () => this._viewTools(),
+    };
+    main.innerHTML = (views[this._tab] || views.studio)();
+    this.scrollTop = scrollY;
+    this._renderSaveBar();
+  }
+
+  _renderSaveBar() {
+    const bar = this.shadowRoot.getElementById("savebar");
+    const dirty = Object.keys(this._edits).filter((k) => Object.keys(this._edits[k]).length);
+    const mcpDirty = this._mcpDirty();
+    if (!dirty.length && !mcpDirty) {
+      bar.innerHTML = "";
+      return;
+    }
+    const names = dirty.map((d) => (this._settings[d] && this._settings[d].title) || d);
+    if (mcpDirty) names.push("MCP-Server");
+    bar.innerHTML = `<div class="savebar">
+      <span>Ungespeichert</span>
+      <div class="small">${esc(names.join(" · "))}</div>
+      <button class="btn ghost sm" data-act="discard">Verwerfen</button>
+      <button class="btn sm" data-act="saveall" ${this._busy ? "disabled" : ""}>${this._busy ? "Speichere…" : "Speichern"}</button>
+    </div>`;
+  }
+
+  _tabDirty(tab) {
+    const map = {
+      aicore: ["ai_core"],
+      model: ["provider", "llm_settings"],
+      dialog: ["vision_audio", "system_fallback"],
+      voice: ["voice"],
+      memory: ["memory"],
+      tools: ["tools", "web_search", "admin_mcp"],
+    };
+    if (tab === "tools" && this._mcpDirty()) return true;
+    return (map[tab] || []).some((s) => this._edits[s] && Object.keys(this._edits[s]).length);
+  }
+
+  // ── VIEW 1: STUDIO (Übersicht) ─────────────────────────────────────────
+
+  _viewStudio() {
+    const s = this._status;
+    if (!s) return `<div class="loading">Lade Telemetrie…</div>`;
+    if (s.error) return `<div class="card"><h2>Kein Link</h2><div class="sub">${esc(s.error)}</div></div>`;
+
+    const [cls, text] = this._health();
+    const a = s.activity || {};
+    const c = a.counts || {};
+    const h = s.health || {};
+    const sg = a.safeguards || {};
+    const sgTotal = Object.values(sg).reduce((x, y) => x + y, 0);
+    const tools = a.tools || {};
+    const tmax = Math.max(1, ...Object.values(tools));
+    const smax = Math.max(1, ...Object.values(sg));
+    const featuresOff = new Set(s.features_off || []);
+
+    const ol = h.ollama;
+    let memLine = "";
+    if (ol) {
+      if (ol.loaded) {
+        const until = ol.until ? new Date(ol.until) : null;
+        const keep =
+          !until || until.getFullYear() > 2100
+            ? "dauerhaft geladen"
+            : `entlädt um ${until.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })}`;
+        memLine = `${esc(ol.size_gb ?? "?")} GB · ${ol.gpu_pct != null ? `${esc(ol.gpu_pct)}% GPU` : "GPU"}${ol.context ? ` · Kontext ${esc(ol.context)}` : ""} · ${esc(keep)}`;
+      } else {
+        memLine = `<span style="color:var(--amber)">kalt (nicht im VRAM geladen)</span>`;
+      }
+    }
+
+    const lat = (h.history || []).map((x) => (x.ok ? x.ms : null));
+    const replies = (a.turns || []).filter((t) => t.kind === "answered").map((t) => t.seconds).reverse();
+
+    const turns = (a.turns || [])
+      .map((t) => {
+        const kind = t.kind || "answered";
+        return `<div class="turn ${esc(kind)}">
+          <div class="meta">
+            <span>${esc(ago(t.time))}</span>
+            ${t.device_name ? `<span class="chip v">${esc(t.device_name)}</span>` : ""}
+            <span>${esc(t.seconds)}s</span>
+            ${kind !== "answered" ? `<span class="chip ${kind === "error" ? "r" : kind === "offline" ? "a" : kind === "automation" ? "g" : "x"}">${esc(kind)}</span>` : ""}
+            ${(t.tools || []).map((x) => `<span class="chip">${esc(x)}</span>`).join("")}
+            ${(t.safeguards || []).map((x) => `<span class="chip a">⚠ ${esc(x)}</span>`).join("")}
+          </div>
+          <div class="q">${esc(t.text)}</div>
+          ${t.reply ? `<div class="a">${esc(t.reply)}</div>` : ""}
+        </div>`;
+      })
+      .join("");
+
+    return `
+      <div class="cols">
+        <div class="card">
+          <h2>Model Link</h2>
+          <div class="linkhead">
+            <span class="dot ${cls}"></span>
+            <b>${esc(text)}</b>
+            ${h.reachable ? `<span class="small">${esc(h.ms)} ms</span>` : ""}
+            <div class="hspace"></div>
+            <button class="btn ghost sm" data-act="recheck">Jetzt prüfen</button>
+            <button class="btn ghost sm" data-act="reload">Plugin neu laden</button>
+          </div>
+          <div class="big">${esc(s.model || "kein Modell")}</div>
+          <div class="linkgrid">
+            <dl class="kv">
+              <dt>Server</dt><dd>${esc(s.server || "-")}</dd>
+              ${h.reachable
+                ? `<dt>Modelle</dt><dd>${esc(h.models)} verfügbar${h.model_listed === false ? ' · <span style="color:var(--amber)">nicht gelistet</span>' : ""}</dd>`
+                : `<dt>Fehler</dt><dd style="color:var(--red)">${esc(h.error || "nicht erreichbar")}</dd>`}
+              ${memLine ? `<dt>VRAM</dt><dd>${memLine}</dd>` : ""}
+              <dt>Läuft seit</dt><dd>${esc(dateTime(a.started))}</dd>
+              ${a.last_error ? `<dt>Letzter Fehler</dt><dd style="color:var(--red)">${esc(a.last_error)}</dd>` : ""}
+            </dl>
+            <div class="sparks">
+              ${this._spark(lat, "Server-Latenz", "ms", (h.history || []).length)}
+              ${this._spark(replies, "Antwortzeit (Turns)", "s", replies.length)}
+            </div>
+          </div>
+        </div>
+
+        ${this._renderCoreQuickCard()}
+      </div>
+
+      <div class="tiles">
+        <div class="tile c"><b>${c.turns || 0}</b><span>Turns</span></div>
+        <div class="tile"><b>${a.avg_seconds != null ? `${a.avg_seconds}s` : "–"}</b><span>Ø Antwortzeit</span></div>
+        <div class="tile a"><b>${sgTotal}</b><span>Safeguards</span></div>
+        <div class="tile m"><b>${c.offline || 0}</b><span>Assist Fallbacks</span></div>
+        <div class="tile"><b>${c.echo || 0}</b><span>Echos gefiltert</span></div>
+        <div class="tile"><b>${s.tools_builtin}+${s.mcp.tools}</b><span>Tools HA+MCP</span></div>
+        <div class="tile"><b>${s.mcp.connected}/${s.mcp.total}</b><span>MCP Aktiv</span></div>
+        <div class="tile m"><b>${s.voice.enabled ? s.voice.people : "aus"}</b><span>Stimmen</span></div>
+        <div class="tile"><b>${s.diary_notes}</b><span>Plugin Tagebuch</span></div>
+        <div class="tile"><b>${s.scheduled}</b><span>Geplant</span></div>
+      </div>
+
+      <div class="cols">
+        <div class="card">
+          <h2>Tool-Nutzung</h2>
+          <div class="sub">Seit dem letzten Neustart.</div>
+          ${Object.keys(tools).length
+            ? `<div class="bars">${Object.entries(tools).map(([k, v]) => `<div class="bar"><em>${esc(k)}</em><div class="track"><div class="fill" style="width:${(v / tmax) * 100}%"></div></div><span>${v}</span></div>`).join("")}</div>`
+            : `<div class="empty">Noch keine Tools genutzt</div>`}
+        </div>
+        <div class="card">
+          <h2>Safeguards &amp; Features</h2>
+          <div class="sub">Korrekturen seit dem letzten Neustart.</div>
+          ${sgTotal
+            ? `<div class="bars">${Object.entries(sg).map(([k, v]) => `<div class="bar amber"><em>${esc(k)}</em><div class="track"><div class="fill" style="width:${(v / smax) * 100}%"></div></div><span>${v}</span></div>`).join("")}</div>`
+            : `<div class="empty">Keine Eingriffe</div>`}
+          <h2 style="margin-top:16px">Eingebaute Features</h2>
+          <div class="chips">${(s.features || []).map((f) => `<span class="chip ${featuresOff.has(f) ? "x" : "g"}">${featuresOff.has(f) ? "○" : "●"} ${esc(this._fieldLabel("tools", f))}</span>`).join("")}</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Live-Feed</h2>
+        <div class="sub">Die letzten ${a.turns ? a.turns.length : 0} Turns im RAM (aktualisiert alle 5 Sekunden).</div>
+        <div class="feed">${turns || `<div class="empty">Warte auf den ersten Turn…</div>`}</div>
+      </div>`;
+  }
+
+  _renderCoreQuickCard() {
+    const cs = this._coreStatus;
+    if (!this._coreEnabled()) {
+      return `<div class="card">
+        <h2>AI Core Bridge</h2>
+        <div class="sub">Kein externer AI-Core-Server (z. B. Alice Core) verbunden. Du kannst jederzeit einen eigenen Endpunkt im Tab „AI Core“ anbinden.</div>
+        <button class="btn sm" data-tab="aicore">AI Core einrichten</button>
+      </div>`;
+    }
+
+    if (!cs || !cs.online) {
+      return `<div class="card">
+        <h2>AI Core · Offline / Schläft</h2>
+        <div class="notice amber" style="margin-bottom:12px;">${esc(cs?.error || "AI Core ist aktuell nicht erreichbar.")}</div>
+        <dl class="kv" style="margin-bottom:12px;">
+          <dt>Endpunkt</dt><dd>${esc((cs?.url || "") + (cs?.api_prefix || ""))}</dd>
+        </dl>
+        <div class="row wrap">
+          ${cs?.wol_mac ? `<button class="btn mag sm" data-act="core-wol">PC aufwecken (Wake-on-LAN)</button>` : ""}
+          <button class="btn ghost sm" data-act="recheck">Erneut prüfen</button>
+          <button class="btn ghost sm" data-tab="aicore">Einstellungen</button>
+        </div>
+      </div>`;
+    }
+
+    const d = cs.data || {};
+    const ol = d.ollama || {};
+    const mem = d.memory || {};
+    const act = d.activity || {};
+    const inf = d.last_inference || {};
+    const qwen = d.qwen_tts || {};
+    const loaded = ol.loaded_models || [];
+
+    const countdownText =
+      act.pending_messages > 0 && act.archive_countdown_seconds != null
+        ? `${act.pending_messages} offen · Tagebuch in ${fmtDur(act.archive_countdown_seconds)}`
+        : `${act.idle_minutes || 0} min inaktiv · Buffer sauber`;
+
+    return `<div class="card">
+      <h2>AI Core · Live</h2>
+      <div class="linkhead">
+        <span class="dot ${d.worker?.status === "busy" ? "warn" : "ok"}"></span>
+        <b>${esc(d.worker?.status === "busy" ? d.worker.task || "Arbeitet" : "Bereit")}</b>
+        <span class="small">Uptime ${fmtDur(d.uptime_seconds)}</span>
+        <div class="hspace"></div>
+        <button class="btn sm" data-act="core-load">VRAM Laden</button>
+        <button class="btn ghost sm" data-act="core-unload">Entladen</button>
+      </div>
+
+      <dl class="kv" style="margin:8px 0 12px;">
+        <dt>Ollama VRAM</dt>
+        <dd>${ol.reachable ? (loaded.length ? `${fmtBytes(ol.vram_used_bytes)} (${loaded.map((m) => m.name).join(", ")})` : "Kalt (0 MB VRAM)") : "Ollama offline"}</dd>
+        <dt>Gedächtnis</dt>
+        <dd>${mem.diary_entries || 0} Tagebücher · ${mem.graph_facts || 0} Graph-Fakten · ${mem.buffer_total || 0} Buffer</dd>
+        <dt>Nachtwächter</dt><dd>${esc(countdownText)}</dd>
+        <dt>Letzte Inferenz</dt>
+        <dd>${inf.total_s != null ? `${inf.total_s}s (TTFT ${inf.ttft_s}s · ${esc(inf.speaker || "?")})` : "noch keine"}</dd>
+        <dt>Qwen-Trichter</dt>
+        <dd>${qwen.enabled ? (qwen.reachable === false ? "Aktiv (Port nicht erreichbar!)" : "Aktiv") : "Deaktiviert"}</dd>
+      </dl>
+
+      <div class="act-grid">
+        <button class="act-tile" data-act="core-action" data-action="archive-now">
+          <strong>Tagebuch jetzt schreiben</strong>
+          <span>Offene Nachrichten sofort auswerten</span>
+        </button>
+        <button class="act-tile" data-act="core-action" data-action="push-ha">
+          <strong>HA-Sensoren syncen</strong>
+          <span>Stats &amp; Buffer an HA pushen</span>
+        </button>
+        <button class="act-tile" data-act="core-action" data-action="wake">
+          <strong>Wake / Bereit</strong>
+          <span>Idle-Timer zurücksetzen</span>
+        </button>
+        <button class="act-tile danger" data-act="core-sleep">
+          <strong>AI Core schlafen legen</strong>
+          <span>Archiviert &amp; startet ${esc(d.security?.sleep_mode || "shutdown")}</span>
+        </button>
+      </div>
+    </div>`;
+  }
+
+  _spark(values, title, unit, count) {
+    const pts = values.filter((v) => v != null);
+    if (pts.length < 2) {
+      return `<div class="spark"><div class="spark-t">${esc(title)}</div><div class="small">${count ? "sammle Daten…" : "noch keine Daten"}</div></div>`;
+    }
+    const W = 280, H = 48, max = Math.max(...pts) || 1, n = values.length;
+    const x = (i) => (n === 1 ? W / 2 : (i * W) / (n - 1));
+    const y = (v) => H - 4 - (v / max) * (H - 10);
+    const line = values.map((v, i) => (v == null ? null : `${x(i).toFixed(1)},${y(v).toFixed(1)}`)).filter(Boolean).join(" ");
+    const fails = values.map((v, i) => (v == null ? `<circle cx="${x(i).toFixed(1)}" cy="${H - 3}" r="2.5" fill="var(--red)"/>` : "")).join("");
+    const last = pts[pts.length - 1];
+    const avg = pts.reduce((p, q) => p + q, 0) / pts.length;
+    const fmt = (v) => (unit === "ms" ? Math.round(v) : Math.round(v * 10) / 10);
+    return `<div class="spark"><div class="spark-t">${esc(title)}<span>jetzt ${fmt(last)} ${unit} · Ø ${fmt(avg)} · max ${fmt(max)}</span></div>
+      <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"><polyline points="${line}" fill="none" stroke="var(--cyan)" stroke-width="1.6" vector-effect="non-scaling-stroke"/>${fails}</svg></div>`;
+  }
+
+  // ── VIEW 2: AI CORE (Endpunkt + volle Kontrolle über server.py) ────────
+
+  _viewAICore() {
+    const connCard = this._sectionCard("ai_core", {
+      title: "AI Core Endpunkt-Verbindung (Home Assistant -> Backend)",
+      sub: "Frei wählbarer Endpunkt für Alice Core oder kompatible Server. Der Admin-API-Key bleibt ausschließlich serverseitig in Home Assistant.",
+      wide: true,
+      after: `
+        <div class="row wrap" style="margin-top:12px;">
+          <button class="btn ghost sm" data-act="core-test">Verbindung testen</button>
+          ${this._coreStatus?.wol_mac ? `<button class="btn mag sm" data-act="core-wol">Wake-on-LAN senden</button>` : ""}
+          ${this._coreTestResult ? `<span class="chip ${this._coreTestResult.ok ? "g" : "r"}">${esc(this._coreTestResult.msg)}</span>` : ""}
+        </div>`,
+    });
+
+    if (!this._coreEnabled()) {
+      return `<div class="cols">${connCard}
+        <div class="card wide">
+          <h2>AI Core ist deaktiviert</h2>
+          <div class="sub">Aktiviere oben „AI Core Verbindung aktivieren“, trage URL, Admin-API-Präfix (Standard <code>/api/admin/v1</code>) und deinen <code>ADMIN_API_KEY</code> ein und klicke unten auf <b>Speichern</b>.</div>
+        </div>
+      </div>`;
+    }
+
+    if (!this._coreStatus?.online) {
+      return `<div class="cols">${connCard}
+        <div class="card wide">
+          <h2>AI Core aktuell offline</h2>
+          <div class="notice amber">${esc(this._coreStatus?.error || "Server nicht erreichbar.")}</div>
+        </div>
+      </div>`;
+    }
+
+    const subnav = `
+      <div class="subtabs">
+        <button class="subtab ${this._coreSub === "config" ? "on" : ""}" data-coresub="config">Konfiguration</button>
+        <button class="subtab ${this._coreSub === "prompt" ? "on" : ""}" data-coresub="prompt">Archivar-Prompt</button>
+        <button class="subtab ${this._coreSub === "security" ? "on" : ""}" data-coresub="security">Secrets &amp; API-Schutz</button>
+        <button class="subtab ${this._coreSub === "logs" ? "on" : ""}" data-coresub="logs">Live-Logs</button>
+      </div>`;
+
+    let body = `<div class="loading">Lade AI Core Daten…</div>`;
+    if (this._coreSub === "config") body = this._viewAICoreConfig();
+    else if (this._coreSub === "prompt") body = this._viewAICorePrompt();
+    else if (this._coreSub === "security") body = this._viewAICoreSecurity();
+    else if (this._coreSub === "logs") body = this._viewAICoreLogs();
+
+    return `<div class="cols">${connCard}</div>${subnav}${body}`;
+  }
+
+  _viewAICoreConfig() {
+    const c = this._coreConfig;
+    if (!c) return `<div class="loading">Lade Konfiguration…</div>`;
+    const modelOpts = (this._coreModels || [])
+      .map((m) => `<option value="${esc(m.name)}"></option>`)
+      .join("");
+
+    return `
+      ${this._coreRestartFields.length ? `<div class="notice amber">Gespeichert! Diese Felder werden erst nach Neustart von Alice Core aktiv: <b>${esc(this._coreRestartFields.join(", "))}</b></div>` : ""}
+      <div class="cols" id="core-cfg-form">
+        <div class="card">
+          <h2>Ollama &amp; Modelle</h2>
+          <div class="form-grid">
+            <div class="fg full"><label>Ollama API URL</label><input id="cc-ollama_url" class="mono" value="${esc(c.ollama_url)}"></div>
+            <div class="fg full">
+              <label><span>Hauptmodell (Live-Wechsel)</span></label>
+              <input id="cc-model_name" class="mono" list="cc-model-list" value="${esc(c.model_name)}">
+              <datalist id="cc-model-list">${modelOpts}</datalist>
+            </div>
+            <div class="fg full">
+              <label>
+                <span>Embedding-Modell</span>
+                <span style="color:var(--amber); font-weight:400;"><input id="cc-unlock-embed" type="checkbox" style="width:auto; margin-right:4px;">Entsperren</span>
+              </label>
+              <input id="cc-embed_model" class="mono" value="${esc(c.embed_model)}" disabled>
+            </div>
+            <div class="fg full">
+              <div class="trow">
+                <div><div class="tt">VRAM-Warmup beim Start</div><div class="td">Lädt das Hauptmodell beim Start direkt in die GPU</div></div>
+                <label class="switch"><input id="cc-warmup_on_start" type="checkbox" ${c.warmup_on_start ? "checked" : ""}><i></i></label>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Qwen-Trichter &amp; HA-Bridge</h2>
+          <div class="form-grid">
+            <div class="fg full">
+              <div class="trow">
+                <div><div class="tt">Qwen-TTS Trichter aktiv</div><div class="td">Leitet /v1/audio/speech an Qwen TTS weiter</div></div>
+                <label class="switch mag"><input id="cc-qwen_tts_enabled" type="checkbox" ${c.qwen_tts_enabled ? "checked" : ""}><i></i></label>
+              </div>
+            </div>
+            <div class="fg full"><label>Qwen TTS Ziel-URL</label><input id="cc-qwen_real_url" class="mono" value="${esc(c.qwen_real_url)}"></div>
+            <div class="fg full">
+              <div class="trow">
+                <div><div class="tt">Home Assistant Sensor-Bridge</div><div class="td">Sendet Status, Memory &amp; Inferenzzeiten an HA</div></div>
+                <label class="switch"><input id="cc-ha_enabled" type="checkbox" ${c.ha_enabled ? "checked" : ""}><i></i></label>
+              </div>
+            </div>
+            <div class="fg full"><label>Home Assistant URL</label><input id="cc-ha_url" class="mono" value="${esc(c.ha_url)}"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Gedächtnis &amp; Hybrid-Suche</h2>
+          <div class="form-grid">
+            <div class="fg"><label>Halbwertszeit (Tage)</label><input id="cc-half_life_days" type="number" step="0.5" value="${esc(c.half_life_days)}"></div>
+            <div class="fg"><label>Top Tagebuch-Treffer</label><input id="cc-top_diary_hits" type="number" value="${esc(c.top_diary_hits)}"></div>
+            <div class="fg"><label>Vektor-Gewichtung (0–1)</label><input id="cc-vector_weight" type="number" step="0.05" value="${esc(c.vector_weight)}"></div>
+            <div class="fg"><label>BM25-Gewichtung (0–1)</label><input id="cc-bm25_weight" type="number" step="0.05" value="${esc(c.bm25_weight)}"></div>
+            <div class="fg"><label>Vektor-Pool Größe</label><input id="cc-vector_pool_size" type="number" value="${esc(c.vector_pool_size)}"></div>
+            <div class="fg"><label>Kurzzeit-Kontext (Msgs)</label><input id="cc-recent_history_limit" type="number" value="${esc(c.recent_history_limit)}"></div>
+            <div class="fg"><label>Graph max. pro Wort</label><input id="cc-graph_max_per_word" type="number" value="${esc(c.graph_max_per_word)}"></div>
+            <div class="fg"><label>Graph max. gesamt</label><input id="cc-graph_max_total" type="number" value="${esc(c.graph_max_total)}"></div>
+            <div class="fg"><label>HA Buffer-Limit</label><input id="cc-ha_buffer_limit" type="number" value="${esc(c.ha_buffer_limit)}"></div>
+            <div class="fg"><label>SQLite Archiv-Limit</label><input id="cc-archive_retention_limit" type="number" value="${esc(c.archive_retention_limit)}"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Nachtwächter, Sprecher &amp; Power</h2>
+          <div class="form-grid">
+            <div class="fg"><label>Tagebuch nach Inaktivität (s)</label><input id="cc-idle_archive_seconds" type="number" value="${esc(c.idle_archive_seconds)}"></div>
+            <div class="fg"><label>Prüfintervall (s)</label><input id="cc-idle_check_interval" type="number" value="${esc(c.idle_check_interval)}"></div>
+            <div class="fg"><label>Archivar LLM-Timeout (s)</label><input id="cc-archiver_timeout_seconds" type="number" value="${esc(c.archiver_timeout_seconds)}"></div>
+            <div class="fg">
+              <label>Sleep-Modus</label>
+              <select id="cc-sleep_mode">
+                <option value="shutdown" ${c.sleep_mode === "shutdown" ? "selected" : ""}>shutdown (Herunterfahren)</option>
+                <option value="hibernate" ${c.sleep_mode === "hibernate" ? "selected" : ""}>hibernate (Ruhezustand)</option>
+                <option value="suspend" ${c.sleep_mode === "suspend" ? "selected" : ""}>suspend (Standby Session 0)</option>
+              </select>
+            </div>
+            <div class="fg"><label>Hauptsprecher (Admin)</label><input id="cc-primary_speaker" value="${esc(c.primary_speaker)}"></div>
+            <div class="fg"><label>Gast-Sprecher</label><input id="cc-guest_speaker" value="${esc(c.guest_speaker)}"></div>
+            <div class="fg full"><label>Flüchtige Präfixe (je Zeile / Komma)</label><textarea id="cc-ephemeral_prefixes" style="min-height:54px;">${esc((c.ephemeral_prefixes || []).join("\n"))}</textarea></div>
+          </div>
+        </div>
+
+        <div class="card wide">
+          <h2>Server &amp; Datenbank-Pfade (Neustart erforderlich)</h2>
+          <div class="form-grid">
+            <div class="fg"><label>Bind-Host</label><input id="cc-server_host" class="mono" value="${esc(c.server_host)}"></div>
+            <div class="fg"><label>Server-Port</label><input id="cc-server_port" type="number" value="${esc(c.server_port)}"></div>
+            <div class="fg"><label>ChromaDB Pfad</label><input id="cc-chroma_path" class="mono" value="${esc(c.chroma_path)}"></div>
+            <div class="fg"><label>ChromaDB Collection</label><input id="cc-chroma_collection" class="mono" value="${esc(c.chroma_collection)}"></div>
+            <div class="fg"><label>KùzuDB Pfad</label><input id="cc-kuzu_path" class="mono" value="${esc(c.kuzu_path)}"></div>
+            <div class="fg"><label>SQLite Buffer-Datei</label><input id="cc-db_name" class="mono" value="${esc(c.db_name)}"></div>
+          </div>
+          <div class="row" style="justify-content:flex-end; margin-top:14px;">
+            <button class="btn" data-act="core-cfg-save">AI Core Konfiguration live speichern</button>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  _viewAICorePrompt() {
+    const c = this._coreConfig;
+    if (!c) return `<div class="loading">Lade Archivar-Prompt…</div>`;
+    return `<div class="card">
+      <h2>Archivar-Prompt (Tagebuch &amp; Fakten-Extraktion)</h2>
+      <div class="sub">Klicke auf einen Platzhalter zum Einfügen. Änderungen greifen sofort für den nächsten Archivar-Lauf.</div>
+      <div class="chips" id="cc-prompt-chips" style="margin-bottom:10px;">${this._promptChipsHtml(c.archiver_prompt || "")}</div>
+      <textarea id="cc-archiver_prompt" style="min-height:420px;">${esc(c.archiver_prompt || "")}</textarea>
+      <div class="row wrap" style="justify-content:flex-end; margin-top:12px;">
+        <button class="btn danger sm" data-act="core-prompt-reset">Auf Standard zurücksetzen</button>
+        <button class="btn" data-act="core-prompt-save">Prompt speichern</button>
+      </div>
+    </div>`;
+  }
+
+  _promptChipsHtml(text) {
+    return PROMPT_PLACEHOLDERS.map((ph) => {
+      const ok = text.includes(ph);
+      return `<button type="button" class="chip ${ok ? "g" : "r"}" data-act="insert-ph" data-ph="${ph}">${ph} ${ok ? "✓" : "!"}</button>`;
+    }).join("");
+  }
+
+  _viewAICoreSecurity() {
+    const c = this._coreConfig;
+    const sec = this._coreSecrets || {};
+    if (!c) return `<div class="loading">Lade Sicherheitseinstellungen…</div>`;
+    const ha = sec.HA_TOKEN || {};
+    const adm = sec.ADMIN_API_KEY || {};
+
+    return `
+      <div class="cols-3">
+        <div class="card">
+          <h2>Endpunkt-Schutz</h2>
+          <div class="sub">Bearer-Schutz direkt auf Alice Core umschalten.</div>
+          <div class="list">
+            ${[
+              ["protect_sleep", "POST /sleep", "Herunterfahren / Standby absichern"],
+              ["protect_wake", "POST /wake", "Aufwach-Signal absichern"],
+              ["protect_chat", "POST /v1/chat/completions", "Schützt auch /api/chat"],
+              ["protect_tts", "POST /v1/audio/speech", "Qwen TTS Proxy & /v1/voices"],
+              ["protect_models", "GET /v1/models & /api/tags", "Modell-Discovery absichern"],
+            ]
+              .map(
+                ([k, t, d]) => `
+              <div class="trow">
+                <div><div class="tt mono">${t}</div><div class="td">${d}</div></div>
+                <label class="switch mag"><input id="cs-${k}" type="checkbox" ${c[k] ? "checked" : ""}><i></i></label>
+              </div>`
+              )
+              .join("")}
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Secrets Manager (AI Core)</h2>
+          <div class="sub">Write-Only in <code>.secrets.env</code>. Bei Key-Rotation synchronisiert Home Assistant den neuen Key automatisch.</div>
+          <div class="fg" style="margin-bottom:12px;">
+            <label><span>HA_TOKEN</span><span class="mono" style="color:${ha.configured ? "var(--lime)" : "var(--amber)"}">${esc(ha.configured ? ha.masked : "nicht gesetzt")}</span></label>
+            <div class="row">
+              <input id="cs-ha-token" type="password" placeholder="Neuen HA-Token setzen…">
+              <button class="btn sm" data-act="core-secret-set" data-key="HA_TOKEN">Setzen</button>
+            </div>
+          </div>
+          <div class="fg" style="margin-bottom:12px;">
+            <label><span>ADMIN_API_KEY</span><span class="mono" style="color:var(--cyan)">${esc(adm.configured ? adm.masked : "nicht gesetzt")}</span></label>
+            <div class="row">
+              <input id="cs-admin-key" type="password" placeholder="Eigenen Key (min. 16 Zeichen)…">
+              <button class="btn ghost sm" data-act="core-secret-set" data-key="ADMIN_API_KEY">Setzen</button>
+            </div>
+          </div>
+          <button class="btn mag" style="width:100%;" data-act="core-secret-rotate">ADMIN_API_KEY rotieren (Auto-Sync)</button>
+          ${this._rotatedKey ? `<div class="notice cyan" style="margin-top:10px;"><b>Neuer Key (automatisch in HA gespeichert):</b><br><code class="mono" style="word-break:break-all;">${esc(this._rotatedKey)}</code></div>` : ""}
+        </div>
+
+        <div class="card">
+          <h2>Netzwerk, IP-Whitelist &amp; CORS</h2>
+          <div class="trow" style="margin-bottom:10px;">
+            <div><div class="tt">IP-Whitelist aktiv</div><div class="td">Blockiert fremde IPs auf Alice Core</div></div>
+            <label class="switch"><input id="cs-ip_whitelist_enabled" type="checkbox" ${c.ip_whitelist_enabled ? "checked" : ""}><i></i></label>
+          </div>
+          <div class="fg" style="margin-bottom:8px;"><label>Erlaubte IPs / Netze</label><textarea id="cs-ip_whitelist" style="min-height:54px;">${esc((c.ip_whitelist || []).join("\n"))}</textarea></div>
+          <div class="fg" style="margin-bottom:8px;"><label>Vertraute Proxys</label><textarea id="cs-trusted_proxies" style="min-height:48px;">${esc((c.trusted_proxies || []).join("\n"))}</textarea></div>
+          <div class="fg" style="margin-bottom:12px;"><label>CORS Allowed Origins</label><textarea id="cs-allowed_origins" style="min-height:48px;">${esc((c.allowed_origins || []).join("\n"))}</textarea></div>
+          <button class="btn" style="width:100%;" data-act="core-sec-save">Sicherheit &amp; Schutz speichern</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="row wrap" style="justify-content:space-between; margin-bottom:8px;">
+          <h2 style="margin:0; flex:1;">AI Core Manifest</h2>
+          <button class="btn ghost sm" data-act="core-manifest">Manifest abrufen</button>
+        </div>
+        ${this._coreManifest ? `<pre class="manifest">${esc(JSON.stringify(this._coreManifest, null, 2))}</pre>` : `<div class="small">Klicke auf „Manifest abrufen“, um die Capabilities deines AI-Core-Endpunkts anzuzeigen.</div>`}
+      </div>`;
+  }
+
+  _viewAICoreLogs() {
+    return `<div class="card">
+      <div class="row wrap" style="justify-content:space-between; margin-bottom:10px;">
+        <h2 style="margin:0; flex:1;">AI Core Live-Protokoll</h2>
+        <select id="cc-log-level" style="width:auto;">
+          <option value="ALL" ${this._logLevel === "ALL" ? "selected" : ""}>Alle Level</option>
+          <option value="INFO" ${this._logLevel === "INFO" ? "selected" : ""}>INFO</option>
+          <option value="WARN" ${this._logLevel === "WARN" ? "selected" : ""}>WARN</option>
+          <option value="ERROR" ${this._logLevel === "ERROR" ? "selected" : ""}>ERROR</option>
+        </select>
+        <input id="cc-log-search" type="search" placeholder="Logs filtern…" value="${esc(this._logFilter)}" style="width:200px;">
+        <button class="btn ghost sm" data-act="core-logs-refresh">Aktualisieren</button>
+      </div>
+      <div class="logbox" id="cc-log-box">${this._coreLogsHtml()}</div>
+    </div>`;
+  }
+
+  _coreLogsHtml() {
+    const q = this._logFilter.trim().toLowerCase();
+    const list = (this._coreLogs || []).filter((e) => {
+      if (this._logLevel !== "ALL" && e.level !== this._logLevel) return false;
+      if (q && !`${e.tag} ${e.message} ${e.ts}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+    if (!list.length) return `<div class="empty">Keine passenden Log-Einträge.</div>`;
+    return list
+      .map(
+        (e) => `<div class="lline ${esc(e.level)}">
+          <span class="ts">${esc(e.ts)}</span>
+          <span class="tg">[${esc(e.tag)}]</span>
+          <span class="mg">${esc(e.message)}</span>
+        </div>`
+      )
+      .join("");
+  }
+
+  _renderCoreLogsOnly() {
+    const box = this.shadowRoot.getElementById("cc-log-box");
+    if (!box) return;
+    box.innerHTML = this._coreLogsHtml();
+    box.scrollTop = box.scrollHeight;
+  }
+
+  // ── VIEW 3: MODEL ──────────────────────────────────────────────────────
+
+  _viewModel() {
+    return `<div class="cols">
+      ${this._sectionCard("provider", {
+        title: "Modell-Server (Provider)",
+        sub: "OpenAI-kompatibler Endpunkt (Ollama, Alice Core :8001/v1, LM Studio, llama.cpp…).",
+      })}
+      ${this._sectionCard("llm_settings", {
+        title: "Modell-Tuning & Antwortverhalten",
+      })}
+    </div>`;
+  }
+
+  // ── VIEW 4: DIALOG & VISION ────────────────────────────────────────────
+
+  _viewDialog() {
+    return `<div class="cols">
+      ${this._sectionCard("vision_audio", {
+        title: "Sprache, Kamera-Vision & Audio",
+      })}
+      ${this._sectionCard("system_fallback", {
+        title: "System, Offline-Fallback & Standort",
+      })}
+    </div>`;
+  }
+
+  // ── VIEW 5: VOICE ──────────────────────────────────────────────────────
+
+  _viewVoice() {
+    const v = this._voice;
+    const settings = this._sectionCard("voice", { title: "Stimmerkennung (TitaNet-small)" });
+    if (!v) return `<div class="cols">${settings}<div class="card"><div class="loading">Scanne Stimmen…</div></div></div>`;
+
+    const sats = v.satellites || [];
+    const people = (v.people || [])
+      .map((p) => {
+        const enrolling = this._enrollFor === p.id;
+        return `<div class="person">
+          <div class="head">
+            <div class="avatar ${p.samples ? "" : "off"}">${esc((p.name || "?").trim().charAt(0).toUpperCase())}</div>
+            <div>
+              <div style="font-weight:700">${esc(p.name)}</div>
+              <div class="small">${p.samples ? `${p.samples} Samples` : "nicht eingelernt"}</div>
+            </div>
+          </div>
+          ${p.rooms.length ? `<div class="bars">${p.rooms.map((r) => `<div class="bar" style="grid-template-columns:1fr 70px 26px"><em>${esc(r.room)}</em><div class="track"><div class="fill" style="width:${Math.min(100, r.samples * 10)}%"></div></div><span>${r.samples}</span></div>`).join("")}</div>` : ""}
+          ${enrolling
+            ? `<select data-act="enrollsat">${sats.map((s) => `<option value="${esc(s.device_id)}">${esc(s.name)}</option>`).join("")}</select>
+               <div class="row"><button class="btn sm" data-act="enrollgo" data-p="${esc(p.id)}">Auf Satellit starten</button><button class="btn ghost sm" data-act="enrollcancel">Abbrechen</button></div>`
+            : `<div class="row">${v.enabled && sats.length ? `<button class="btn sm" data-act="enroll" data-p="${esc(p.id)}">${p.samples ? "Samples ergänzen" : "Einlernen"}</button>` : ""}
+               ${p.samples ? `<button class="btn danger sm" data-act="voicedel" data-p="${esc(p.id)}" data-n="${esc(p.name)}">Löschen</button>` : ""}</div>`}
+        </div>`;
+      })
+      .join("");
+
+    const notes = [];
+    if (!v.enabled) notes.push("Stimmerkennung ist aus. Oben aktivieren und speichern, um Stimmen einzulernen.");
+    if (v.error) notes.push(`Modell-Fehler: ${v.error}`);
+    if ((v.pipelines_pending || []).length) notes.push(`Pipelines noch nicht verknüpft: ${v.pipelines_pending.join(", ")}`);
+    if ((v.rooms_without_samples || []).length) notes.push(`Zusätzliche Samples empfohlen für: ${v.rooms_without_samples.join(", ")}`);
+
+    return `<div class="cols">
+      ${settings}
+      <div class="card">
+        <h2>Status &amp; Satelliten</h2>
+        <div class="sub">Beim Einlernen stellt der gewählte Satellit kurze Fragen — einfach in normaler Stimme antworten.</div>
+        ${notes.length
+          ? `<div class="list">${notes.map((n) => `<div class="item"><span class="chip a">!</span><div class="grow small">${esc(n)}</div></div>`).join("")}</div>`
+          : `<div class="chips"><span class="chip g">● Pipelines aktiv</span><span class="chip v">${sats.length} Satelliten</span></div>`}
+      </div>
+      <div class="card wide"><h2>Personen</h2><div class="people">${people || `<div class="empty">Keine Personen-Entitäten in Home Assistant</div>`}</div></div>
+    </div>`;
+  }
+
+  // ── VIEW 6: MEMORY (AI Core + AI Plugin vereint) ───────────────────────
+
+  _viewMemory() {
+    const coreOn = this._coreEnabled();
+    const tabs = `
+      <div class="subtabs">
+        ${coreOn ? `
+          <button class="subtab ${this._memSub === "core_buffer" ? "on" : ""}" data-memsub="core_buffer">AI Core · Kurzzeit-Buffer</button>
+          <button class="subtab ${this._memSub === "core_diary" ? "on" : ""}" data-memsub="core_diary">AI Core · Tagebuch (ChromaDB)</button>
+          <button class="subtab ${this._memSub === "core_graph" ? "on" : ""}" data-memsub="core_graph">AI Core · Fakten-Graph (KùzuDB)</button>
+        ` : ""}
+        <button class="subtab ${this._memSub === "plugin" ? "on" : ""}" data-memsub="plugin">AI Plugin · Fakten, Tagebuch &amp; Alarme</button>
+      </div>`;
+
+    if (this._memSub === "plugin") {
+      return `${tabs}${this._viewPluginMemory()}`;
+    }
+
+    if (!this._coreStatus?.online) {
+      return `${tabs}<div class="card"><h2>AI Core offline</h2><div class="notice amber">${esc(this._coreStatus?.error || "AI Core ist nicht erreichbar.")}</div></div>`;
+    }
+
+    return `${tabs}
+      <div class="card">
+        <div class="row wrap" style="justify-content:space-between; margin-bottom:10px;">
+          <input id="cm-search" type="search" placeholder="Durchsuchen…" value="${esc(this._coreMemSearch)}" style="flex:1; min-width:200px;">
+          ${this._memSub === "core_buffer" ? `
+            <select id="cm-buf-filter" style="width:auto;">
+              <option value="all" ${this._coreBufFilter === "all" ? "selected" : ""}>Alle Nachrichten</option>
+              <option value="0" ${this._coreBufFilter === "0" ? "selected" : ""}>Nur offene (🕒)</option>
+              <option value="1" ${this._coreBufFilter === "1" ? "selected" : ""}>Nur archivierte (✅)</option>
+            </select>` : ""}
+          <span class="chip" id="cm-count">${this._coreMemData?.total || 0} Einträge</span>
+          <button class="btn ghost sm" data-act="cm-refresh">Aktualisieren</button>
+        </div>
+
+        ${this._memSub === "core_graph" ? `
+          <div class="row wrap" style="margin-bottom:12px;">
+            <input id="cm-g-subj" placeholder="Subjekt (z. B. Papa)" style="flex:1; min-width:130px;">
+            <input id="cm-g-rel" placeholder="Beziehung (z. B. MAG_MUSIK)" style="flex:1; min-width:150px;">
+            <input id="cm-g-obj" placeholder="Objekt (z. B. Techno)" style="flex:1; min-width:150px;">
+            <button class="btn sm" data-act="cm-g-add">Fakt hinzufügen</button>
+          </div>` : ""}
+
+        <div id="cm-list" class="list scroll-list">${this._coreMemListHtml()}</div>
+      </div>`;
+  }
+
+  _coreMemListHtml() {
+    const items = this._coreMemData?.items || [];
+    if (!items.length) return `<div class="empty">Keine Einträge gefunden.</div>`;
+
+    if (this._memSub === "core_buffer") {
+      return items
+        .map(
+          (m) => `
+          <div class="item">
+            <div class="grow">
+              <div class="t">
+                <span class="chip ${m.archived ? "g" : "a"}">${m.archived ? "✅ Archiviert" : "🕒 Offen"}</span>
+                <b style="color:var(--text); margin:0 6px;">${esc(m.speaker)}</b>
+                #${m.id} · ${esc(m.timestamp || "")}
+              </div>
+              <div>${esc(m.content)}</div>
+            </div>
+            <div class="row">
+              <button class="btn ghost sm" data-act="cm-buf-tog" data-id="${m.id}">${m.archived ? "Öffnen" : "Archivieren"}</button>
+              <button class="btn danger sm" data-act="cm-buf-del" data-id="${m.id}">Löschen</button>
+            </div>
+          </div>`
+        )
+        .join("");
+    }
+
+    if (this._memSub === "core_diary") {
+      return items
+        .map(
+          (d) => `
+          <div class="item">
+            <div class="grow">
+              <div class="t">${esc(d.timestamp || "ohne Zeitstempel")} · ID ${esc(String(d.id).slice(0, 10))}</div>
+              <div>${esc(d.document)}</div>
+            </div>
+            <button class="btn danger sm" data-act="cm-diary-del" data-id="${esc(d.id)}">Löschen</button>
+          </div>`
+        )
+        .join("");
+    }
+
+    return items
+      .map(
+        (f) => `
+        <div class="triplet">
+          <div class="tflow">
+            <span class="tnode">${esc(f.subject)}</span>
+            <span class="trel">${esc(f.relationship)}</span>
+            <span class="tnode">${esc(f.object)}</span>
+          </div>
+          <button class="btn danger sm" data-act="cm-g-del"
+            data-subj="${esc(f.subject)}"
+            data-rel="${esc(f.relationship)}"
+            data-obj="${esc(f.object)}">Löschen</button>
+        </div>`
+      )
+      .join("");
+  }
+
+  _renderCoreMemListOnly() {
+    const list = this.shadowRoot.getElementById("cm-list");
+    const cnt = this.shadowRoot.getElementById("cm-count");
+    if (cnt) cnt.textContent = `${this._coreMemData?.total || 0} Einträge`;
+    if (list) list.innerHTML = this._coreMemListHtml();
+  }
+
+  _viewPluginMemory() {
+    const settings = this._sectionCard("memory", { title: "AI Plugin Gedächtnis-Einstellungen" });
+    const m = this._memory;
+    if (!m) return `<div class="cols">${settings}<div class="card"><div class="loading">Lade Plugin-Gedächtnis…</div></div></div>`;
+
+    const fe = this._factEdit;
+    const facts = (m.facts || [])
+      .filter((g) => g.facts.length)
+      .map(
+        (g) => `<div class="owner">${esc(g.owner)}</div><div class="list">${g.facts
+          .map((f, i) =>
+            fe && fe.key === g.key && fe.i === i
+              ? `<div class="item"><div class="grow"><textarea id="factedit" rows="2" style="min-height:60px">${esc(f)}</textarea>
+                  <div class="row" style="margin-top:6px"><button class="btn sm" data-act="factsave" data-key="${esc(g.key)}" data-i="${i}" data-fact="${esc(f)}">Speichern</button><button class="btn ghost sm" data-act="factcancel">Abbrechen</button></div></div></div>`
+              : `<div class="item"><div class="grow">${esc(f)}</div>
+                  <button class="x edit" title="Bearbeiten" data-act="factedit" data-key="${esc(g.key)}" data-i="${i}">✎</button>
+                  <button class="x" title="Vergessen" data-act="forget" data-key="${esc(g.key)}" data-i="${i}" data-fact="${esc(f)}">×</button></div>`
+          )
+          .join("")}</div>`
+      )
+      .join("");
+
+    const owners = m.owners || [];
+    const add = owners.length
+      ? `<div class="addfact">
+          <select id="factowner">${owners.map((o) => `<option value="${esc(o.key)}">${esc(o.owner)}</option>`).join("")}</select>
+          <input id="factnew" placeholder="Neuer Fakt, z. B. trinkt Kaffee schwarz">
+          <button class="btn sm" data-act="factadd">Hinzufügen</button>
+        </div>`
+      : "";
+
+    const de = this._diaryEdit;
+    const diary = (m.diary || [])
+      .map((n) =>
+        de === n.id
+          ? `<div class="item"><div class="grow"><div class="t">${esc(when(n.time))} · ${esc(n.owner)}</div><textarea id="diaryedit" rows="3" style="min-height:70px">${esc(n.text)}</textarea>
+              <div class="row" style="margin-top:6px"><button class="btn sm" data-act="diarysave" data-id="${esc(n.id)}" data-text="${esc(n.text)}">Speichern</button><button class="btn ghost sm" data-act="diarycancel">Abbrechen</button></div></div></div>`
+          : `<div class="item"><div class="grow"><div class="t">${esc(when(n.time))} · ${esc(n.owner)}</div>${esc(n.text)}</div>
+              <button class="x edit" title="Bearbeiten" data-act="diaryedit" data-id="${esc(n.id)}">✎</button>
+              <button class="x" title="Löschen" data-act="diarydel" data-id="${esc(n.id)}">×</button></div>`
+      )
+      .join("");
+
+    const jobs = (m.scheduled || [])
+      .map(
+        (j) => `<div class="item">
+          <span class="chip ${j.kind === "alarm" ? "m" : j.kind === "command" ? "v" : ""}">${esc(j.kind)}</span>
+          <div class="grow">
+            <div class="t">${esc(when(j.due))}${j.repeat ? ` · ${esc(j.repeat)}` : ""}${j.device ? ` · ${esc(j.device)}` : ""}${j.person ? ` · ${esc(j.person)}` : ""}</div>
+            ${esc(j.text || "")}
+          </div>
+          <button class="x" title="Abbrechen" data-act="jobdel" data-id="${esc(j.id)}">×</button>
+        </div>`
+      )
+      .join("");
+
+    return `<div class="cols">
+      ${settings}
+      <div class="card">
+        <h2>Gespeicherte Fakten (AI Plugin)</h2>
+        <div class="sub">${m.memory_on ? "Fakten pro Person." : "Langzeitgedächtnis ist im Plugin ausgeschaltet (ideal wenn Alice Core das Gedächtnis übernimmt)."}</div>
+        ${facts || `<div class="empty">Keine Fakten gespeichert</div>`}${add}
+      </div>
+      <div class="card">
+        <h2>Geplante Alarme &amp; Erinnerungen</h2>
+        <div class="list">${jobs || `<div class="empty">Nichts geplant</div>`}</div>
+      </div>
+      <div class="card wide">
+        <h2>Plugin-Tagebuch</h2>
+        <div class="list">${diary || `<div class="empty">Keine Einträge</div>`}</div>
+      </div>
+    </div>`;
+  }
+
+  // ── VIEW 7: TOOLS & MCP ────────────────────────────────────────────────
+
+  _viewTools() {
+    const mcp = this._mcp;
+    let servers = `<div class="loading">Lade MCP-Server…</div>`;
+    if (mcp && this._mcpEdit) {
+      const rows = this._mcpEdit
+        .map((s, pos) => {
+          const st = s.status || { state: "new", tools: 0 };
+          const stCls = { connected: "g", builtin: "v", connecting: "a", reconnecting: "a", new: "x" }[st.state] || "r";
+          const stText =
+            st.state === "builtin"
+              ? "eingebaut"
+              : st.state === "connected"
+              ? `verbunden · ${st.tools} Tools`
+              : st.state;
+          const head = `<div class="top">
+            <span class="chip ${s.transport === "stdio" ? "v" : ""}">${esc(s.transport)}</span>
+            <div class="grow">${esc(s.transport === "stdio" ? [s.command, ...(s.args || [])].join(" ") : s.url)}</div>
+            <span class="chip ${stCls}">${esc(stText)}</span>
+            <button class="x" title="Entfernen" data-act="mcprm" data-pos="${pos}">×</button>
+          </div>`;
+          const own = s.own_ha ? `<div class="small">Home Assistants eigene Tools sind bereits eingebaut — dieser Server wird übersprungen.</div>` : "";
+          if (s.transport === "stdio") {
+            return `<div class="server">${head}${own}
+              <div class="row"><input data-mcp="${pos}" data-mf="command" value="${esc(s.command)}" placeholder="Befehl"><input data-mcp="${pos}" data-mf="args" value="${esc((s.args || []).join(" "))}" placeholder="Argumente"></div>
+              ${(s.env || []).map((e, j) => `<div class="envrow"><input data-mcp="${pos}" data-env="${j}" data-ef="name" value="${esc(e.name)}" placeholder="ENV_NAME"><input type="password" autocomplete="new-password" data-mcp="${pos}" data-env="${j}" data-ef="value" value="${esc(e.value || "")}" placeholder="${e.is_set ? "•••• gespeichert" : "Wert"}"><button class="x" data-act="envrm" data-pos="${pos}" data-j="${j}">×</button></div>`).join("")}
+              <div><button class="btn ghost sm" data-act="envadd" data-pos="${pos}">+ Variable</button></div></div>`;
+          }
+          return `<div class="server">${head}${own}
+            <div class="row"><input type="url" data-mcp="${pos}" data-mf="url" value="${esc(s.url)}" placeholder="https://…/mcp"><input type="password" autocomplete="new-password" data-mcp="${pos}" data-mf="token" value="${esc(s.token || "")}" placeholder="${s.token_set ? "•••• Token gespeichert" : "Bearer-Token (optional)"}"></div></div>`;
+        })
+        .join("");
+
+      const presets = (mcp.presets || []).map((p) => `<option value="${esc(p.key)}">${esc(p.label)}</option>`).join("");
+      const preset = this._presetPick ? (mcp.presets || []).find((p) => p.key === this._presetPick) : null;
+      servers = `<div class="list" style="gap:10px;">${rows || `<div class="empty">Keine MCP-Server konfiguriert</div>`}</div>
+        <div class="row wrap" style="margin-top:12px;">
+          <select data-act="presetpick" style="flex:1 1 260px;"><option value="">+ Beliebten MCP-Server hinzufügen…</option>${presets}</select>
+          <button class="btn ghost sm" data-act="mcpadd" data-t="http">+ HTTP</button>
+          <button class="btn ghost sm" data-act="mcpadd" data-t="stdio">+ stdio</button>
+        </div>
+        ${preset && preset.needs_value ? `<div class="row" style="margin-top:10px;"><input id="presetval" placeholder="${esc(preset.placeholder || preset.value_label || "")}"><button class="btn sm" data-act="presetadd">Hinzufügen</button></div>` : ""}
+        ${this._mcpErrors?.length ? `<div class="list" style="margin-top:10px;">${this._mcpErrors.map((e) => `<div class="item"><span class="chip r">✕</span><div class="grow small">Server ${e.index + 1}: ${esc(e.field)} — ${esc(e.error.replace(/_/g, " "))}</div></div>`).join("")}</div>` : ""}`;
+    }
+
+    return `<div class="cols">
+      ${this._sectionCard("tools", { title: "Eingebaute Tools & To-Do-Injektor" })}
+      ${this._sectionCard("web_search", { title: "Websuche" })}
+      ${this._sectionCard("admin_mcp", { title: "Admin-MCP Zugriffsschutz", wide: true })}
+      <div class="card wide">
+        <h2>MCP-Server</h2>
+        <div class="sub">${mcp ? `${esc(mcp.builtin_tools)} Home-Assistant-Tools sind direkt eingebaut. ` : ""}Weitere Tool-Server per HTTP oder stdio.</div>
+        ${servers}
+      </div>
+    </div>`;
+  }
+
+  // ── Generic HA Form Renderer ───────────────────────────────────────────
+
+  _fieldLabel(section, name) {
+    const sec = this._settings && this._settings[section];
+    const f = sec && sec.fields.find((x) => x.name === name);
+    return (f && f.label) || name;
+  }
+
+  _sectionCard(sid, opts = {}) {
+    const sec = this._settings?.[sid];
+    if (!sec) return "";
+    const fields = sec.fields || [];
+    if (!fields.length) return "";
+    return `<div class="card ${opts.wide ? "wide" : ""}">
+      <h2>${esc(opts.title || sec.title || sid)}</h2>
+      ${opts.sub !== undefined ? (opts.sub ? `<div class="sub">${esc(opts.sub)}</div>` : "") : sec.description ? `<div class="sub">${esc(sec.description)}</div>` : ""}
+      <div class="fields">${fields.map((f) => this._field(sid, f)).join("")}</div>
+      ${opts.after || ""}
+    </div>`;
+  }
+
+  _value(sid, name) {
+    const e = this._edits[sid];
+    if (e && name in e) return e[name];
+    const sec = this._settings?.[sid];
+    return sec ? sec.values[name] : undefined;
+  }
+
+  _field(sid, f) {
+    const v = this._value(sid, f.name);
+    const dirty = this._edits[sid] && f.name in this._edits[sid];
+    const err = this._errors[sid] && this._errors[sid][f.name];
+    const sel = f.selector || {};
+    const key = Object.keys(sel)[0] || f.type;
+    const conf = sel[key] || {};
+    const data = `data-s="${esc(sid)}" data-f="${esc(f.name)}"`;
+    let control = "";
+    let stack = false;
+
+    if (key === "boolean") {
+      control = `<label class="switch"><input type="checkbox" ${data} data-k="bool" ${v ? "checked" : ""}><i></i></label>`;
+    } else if (key === "number") {
+      const min = conf.min ?? 0, max = conf.max ?? 100, step = conf.step ?? 1;
+      const unit = conf.unit_of_measurement ? `<span class="unit">${esc(conf.unit_of_measurement)}</span>` : "";
+      const val = v === undefined || v === null ? "" : v;
+      const range =
+        conf.mode === "slider" || max - min <= 10
+          ? `<input type="range" ${data} data-k="num" min="${min}" max="${max}" step="${step}" value="${esc(val === "" ? min : val)}">`
+          : "";
+      control = `<div class="row">${range}<input class="num" type="number" ${data} data-k="num" min="${min}" max="${max}" step="${step}" value="${esc(val)}" placeholder="auto">${unit}</div>`;
+    } else if (key === "template" || (key === "text" && conf.multiline)) {
+      control = `<textarea ${data} data-k="text" spellcheck="false">${esc(v ?? "")}</textarea>`;
+      stack = true;
+    } else if (key === "select") {
+      const options = (conf.options || []).map((o) => (typeof o === "string" ? { value: o, label: o } : o));
+      control = `<select ${data} data-k="text">${options
+        .map((o) => `<option value="${esc(o.value)}" ${String(o.value) === String(v) ? "selected" : ""}>${esc(o.label)}</option>`)
+        .join("")}</select>`;
+    } else if (key === "device") {
+      control = this._devicePicker(sid, f, v, data);
+      stack = true;
+    } else if (key === "entity") {
+      const domains = [].concat((conf.filter && conf.filter[0] && conf.filter[0].domain) || conf.domain || []);
+      const ids = Object.keys(this._hass.states)
+        .filter((id) => !domains.length || domains.includes(id.split(".")[0]))
+        .sort();
+      control = `<select ${data} data-k="text"><option value="">— keine —</option>${ids
+        .map((id) => `<option value="${esc(id)}" ${id === v ? "selected" : ""}>${esc((this._hass.states[id].attributes || {}).friendly_name || id)} · ${esc(id)}</option>`)
+        .join("")}</select>`;
+    } else {
+      const type = conf.type === "password" || f.secret ? "password" : conf.type === "url" ? "url" : "text";
+      if (f.secret) {
+        const ph = f.is_set ? "•••••••• gespeichert — tippen zum Ersetzen" : "nicht gesetzt";
+        control = `<div class="row"><input type="password" autocomplete="new-password" ${data} data-k="text" value="${dirty ? esc(v) : ""}" placeholder="${esc(dirty && v === "" ? "wird entfernt" : ph)}">
+          ${f.is_set ? `<button class="btn ghost sm" data-act="clearsecret" ${data}>Leeren</button>` : ""}</div>`;
+      } else {
+        const isModel = sid === "provider" && f.name === "model";
+        control = `<div class="combo"><div class="row"><input type="${type}" ${data} data-k="text" value="${esc(v ?? "")}" spellcheck="false">
+          ${isModel ? `<button class="btn ghost sm" data-act="modellist" title="Modelle abrufen">${this._modelOpen ? "▴" : "▾"}</button>` : ""}</div>
+          ${isModel && this._modelOpen ? this._modelMenu(v) : ""}</div>`;
+      }
+    }
+
+    return `<div class="field ${stack ? "stack" : ""} ${key === "boolean" ? "bool" : ""} ${dirty ? "dirty" : ""}">
+      <label>${esc(f.label)}</label>${control}
+      ${f.help ? `<div class="help">${esc(f.help)}</div>` : ""}
+      ${err ? `<div class="err">✕ ${esc(err)}</div>` : ""}
+    </div>`;
+  }
+
+  _modelMenu(current) {
+    if (this._modelsError) return `<div class="menu-list"><div class="small" style="color:var(--red);padding:8px">${esc(this._modelsError)}</div></div>`;
+    if (!this._models) return `<div class="menu-list"><div class="small" style="padding:8px">Lese Modelle…</div></div>`;
+    return `<div class="menu-list">${this._models
+      .map((m) => `<button data-act="pickmodel" data-m="${esc(m)}" class="${m === current ? "on" : ""}">${esc(m)}</button>`)
+      .join("")}<button data-act="scan" class="rescan">↻ Liste neu einlesen</button></div>`;
+  }
+
+  _devicePicker(sid, _f, v, data) {
+    const chosen = new Set(Array.isArray(v) ? v : []);
+    const devices = this._hass.devices || {};
+    const entities = this._hass.entities || {};
+    const sat = new Set(Object.values(entities).filter((e) => e.entity_id.startsWith("assist_satellite.")).map((e) => e.device_id));
+    const ids = Object.keys(devices)
+      .filter((id) => sat.has(id) || chosen.has(id))
+      .sort((a, b) => String(devices[a].name_by_user || devices[a].name).localeCompare(String(devices[b].name_by_user || devices[b].name)));
+    if (!ids.length) return `<div class="small">Keine Sprachsatelliten gefunden.</div>`;
+    return `<div class="chips">${ids
+      .map((id) => {
+        const d = devices[id] || {};
+        const on = chosen.has(id);
+        return `<button class="chip dev ${on ? "" : "off"}" data-act="devtoggle" ${data} data-id="${esc(id)}">${on ? "◉" : "○"} ${esc(d.name_by_user || d.name || id)}</button>`;
+      })
+      .join("")}</div>`;
+  }
+
+  // ── Events ─────────────────────────────────────────────────────────────
+
+  _onInput(e, isChange) {
+    const t = e.target;
+
+    // AI Core special live inputs (kein Voll-Rerender, Fokus bleibt erhalten)
+    if (t.id === "cc-unlock-embed") {
+      const inp = this.shadowRoot.getElementById("cc-embed_model");
+      if (inp) inp.disabled = !t.checked;
+      return;
+    }
+    if (t.id === "cc-archiver_prompt") {
+      const chips = this.shadowRoot.getElementById("cc-prompt-chips");
+      if (chips) chips.innerHTML = this._promptChipsHtml(t.value);
+      return;
+    }
+    if (t.id === "cc-log-search") {
+      this._logFilter = t.value;
+      this._renderCoreLogsOnly();
+      return;
+    }
+    if (t.id === "cc-log-level" && isChange) {
+      this._logLevel = t.value;
+      this._renderCoreLogsOnly();
+      return;
+    }
+    if (t.id === "cm-search") {
+      this._coreMemSearch = t.value;
+      clearTimeout(this._cmTimer);
+      this._cmTimer = setTimeout(() => this._loadCoreMemory(true), 240);
+      return;
+    }
+    if (t.id === "cm-buf-filter" && isChange) {
+      this._coreBufFilter = t.value;
+      this._loadCoreMemory(true);
+      return;
+    }
+
+    if (t.dataset.act === "entry" && isChange) {
+      this._entryId = t.value;
+      this._edits = {};
+      this._mcpEdit = null;
+      this._voice = this._memory = this._mcp = null;
+      this._loadAll();
+      return;
+    }
+    if (t.dataset.act === "presetpick" && isChange) {
+      this._presetPick = t.value || null;
+      const p = this._mcp && this._mcp.presets.find((x) => x.key === t.value);
+      if (p && !p.needs_value) this._addPreset(p.key);
+      else this._renderMain();
+      return;
+    }
+    if (t.dataset.mcp !== undefined) {
+      const s = this._mcpEdit[+t.dataset.mcp];
+      if (t.dataset.env !== undefined) {
+        const env = s.env[+t.dataset.env];
+        if (t.dataset.ef === "name") {
+          if (env.from === undefined && env.is_set) env.from = env.name;
+          env.name = t.value;
+        } else env.value = t.value;
+      } else if (t.dataset.mf === "args") s.args = t.value.split(/\s+/).filter(Boolean);
+      else s[t.dataset.mf] = t.value;
+      s._dirty = true;
+      this._renderSaveBar();
+      this._renderNav();
+      return;
+    }
+
+    const sid = t.dataset.s, name = t.dataset.f, kind = t.dataset.k;
+    if (!sid || !name || !kind) return;
+    let value;
+    if (kind === "bool") value = t.checked;
+    else if (kind === "num") {
+      value = t.value === "" ? null : Number(t.value);
+      t.parentElement.querySelectorAll(`[data-f="${CSS.escape(name)}"]`).forEach((x) => {
+        if (x !== t) x.value = t.value;
+      });
+    } else value = t.value;
+
+    this._setEdit(sid, name, value);
+    if (kind === "bool" || isChange) {
+      const field = t.closest(".field");
+      if (field) field.classList.add("dirty");
+    }
+  }
+
+  _setEdit(sid, name, value) {
+    const orig = this._settings[sid] ? this._settings[sid].values[name] : undefined;
+    this._edits[sid] = this._edits[sid] || {};
+    const same =
+      JSON.stringify(orig ?? null) === JSON.stringify(value ?? null) ||
+      (orig === undefined && value === "");
+    const f = this._settings[sid] && this._settings[sid].fields.find((x) => x.name === name);
+    if (f && f.secret ? value === "" : same) delete this._edits[sid][name];
+    else this._edits[sid][name] = value;
+    if (!Object.keys(this._edits[sid]).length) delete this._edits[sid];
+    this._renderSaveBar();
+    this._renderNav();
+  }
+
+  async _onClick(e) {
+    const t = e.target.closest("[data-act],[data-tab],[data-coresub],[data-memsub]");
+    if (this._modelOpen && !e.target.closest(".combo")) {
+      this._modelOpen = false;
+      this._renderMain();
+    }
+    if (!t) return;
+
+    if (t.dataset.tab) {
+      this._tab = t.dataset.tab;
+      try {
+        localStorage.setItem("ai_studio_panel_tab", this._tab);
+      } catch (_e) {
+        /* ignore */
+      }
+      this._renderNav();
+      this._renderMain();
+      this._loadTabData();
+      if (this._tab === "studio") this._tick();
+      return;
+    }
+
+    if (t.dataset.coresub) {
+      this._coreSub = t.dataset.coresub;
+      this._renderMain();
+      await this._loadCoreDetails();
+      return;
+    }
+
+    if (t.dataset.memsub) {
+      this._memSub = t.dataset.memsub;
+      this._renderMain();
+      await this._loadTabData();
+      return;
+    }
+
+    const act = t.dataset.act;
+    if (act === "confirm-yes") return this._closeConfirm(true);
+    if (act === "confirm-no") return this._closeConfirm(false);
+
+    if (act === "menu") {
+      this.dispatchEvent(new Event("hass-toggle-menu", { bubbles: true, composed: true }));
+    } else if (act === "recheck") {
+      await Promise.all([
+        this._ws("ai_plugin/status", { refresh: true })
+          .then((r) => (this._status = r))
+          .catch((err) => (this._status = { error: err.message || String(err) })),
+        this._loadCoreStatus(),
+      ]);
+      this._renderMain();
+      this._renderHeaderStatus();
+    } else if (act === "reload") {
+      const ok = await this._confirm("AI Plugin neu laden?", "Laufende Sprachgespräche werden dabei kurz unterbrochen.", "Neu laden");
+      if (!ok) return;
+      try {
+        await this._ws("ai_plugin/reload");
+        this._toast("AI Plugin neu geladen.");
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+      setTimeout(() => this._loadAll(), 1600);
+    } else if (act === "discard") {
+      this._edits = {};
+      this._errors = {};
+      if (this._mcp) this._mcpEdit = JSON.parse(JSON.stringify(this._mcp.servers));
+      this._mcpErrors = null;
+      this._render();
+    } else if (act === "saveall") {
+      await this._saveAll();
+    } else if (act === "clearsecret") {
+      this._edits[t.dataset.s] = this._edits[t.dataset.s] || {};
+      this._edits[t.dataset.s][t.dataset.f] = "";
+      this._renderMain();
+      this._renderNav();
+    } else if (act === "devtoggle") {
+      e.preventDefault();
+      const cur = this._value(t.dataset.s, t.dataset.f);
+      const set = new Set(Array.isArray(cur) ? cur : []);
+      if (set.has(t.dataset.id)) set.delete(t.dataset.id);
+      else set.add(t.dataset.id);
+      this._setEdit(t.dataset.s, t.dataset.f, [...set]);
+      this._renderMain();
+    } else if (act === "scan") {
+      this._models = null;
+      this._modelOpen = true;
+      this._renderMain();
+      await this._scanModels();
+    } else if (act === "modellist") {
+      this._modelOpen = !this._modelOpen;
+      this._renderMain();
+      if (this._modelOpen && !this._models) await this._scanModels();
+    } else if (act === "pickmodel") {
+      this._setEdit("provider", "model", t.dataset.m);
+      this._modelOpen = false;
+      this._renderMain();
+    }
+
+    // ── AI Core Actions ──────────────────────────────────────────────────
+    else if (act === "core-test") {
+      const url = this._value("ai_core", "ai_core_url") || "";
+      const api_prefix = this._value("ai_core", "ai_core_api_prefix") || "/api/admin/v1";
+      const api_key = this._edits.ai_core?.ai_core_api_key;
+      this._toast("Teste AI Core Verbindung…");
+      try {
+        const r = await this._ws("ai_plugin/core/test", {
+          url,
+          api_prefix,
+          ...(api_key ? { api_key } : {}),
+        });
+        this._coreTestResult = r.ok
+          ? { ok: true, msg: `Verbunden: ${r.manifest?.display_name || r.manifest?.service || "AI Core"} v${r.manifest?.version || "?"}` }
+          : { ok: false, msg: r.error || "Fehlgeschlagen" };
+      } catch (err) {
+        this._coreTestResult = { ok: false, msg: err.message || String(err) };
+      }
+      this._renderMain();
+    } else if (act === "core-wol") {
+      try {
+        const r = await this._ws("ai_plugin/core/wol");
+        this._toast(`Wake-on-LAN Paket an ${r.mac} gesendet!`);
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+    } else if (act === "core-load") {
+      this._toast("Lade Modell in den VRAM…");
+      try {
+        const r = await this._ws("ai_plugin/core/ollama/load");
+        this._toast(`Modell ${r.model} im VRAM geladen!`);
+        await this._loadCoreStatus();
+        this._renderMain();
+        this._renderHeaderStatus();
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+    } else if (act === "core-unload") {
+      try {
+        const r = await this._ws("ai_plugin/core/ollama/unload");
+        this._toast(`Modell ${r.model} aus dem VRAM entladen.`);
+        await this._loadCoreStatus();
+        this._renderMain();
+        this._renderHeaderStatus();
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+    } else if (act === "core-action") {
+      const action = t.dataset.action;
+      if (action === "archive-now") this._toast("Starte Tagebuch-Archivar…");
+      try {
+        const r = await this._ws("ai_plugin/core/action", { action });
+        if (action === "archive-now") {
+          this._toast(
+            r.status === "nothing_to_archive"
+              ? "Alles aktuell — keine offenen Buffer-Nachrichten."
+              : `Archiviert: ${r.processed || 0} Nachrichten (${r.facts_saved || 0} Fakten).`
+          );
+        } else if (action === "push-ha") {
+          this._toast(r.ok ? "HA-Sensoren synchronisiert." : `HA-Sync Hinweis: ${r.error || "Token prüfen"}`, !r.ok);
+        } else {
+          this._toast("Aktion ausgeführt.");
+        }
+        await this._loadCoreStatus();
+        this._renderMain();
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+    } else if (act === "core-sleep") {
+      const mode = this._coreStatus?.data?.security?.sleep_mode || "shutdown";
+      const ok = await this._confirm(
+        "AI Core schlafen legen?",
+        `Offene Nachrichten werden erst archiviert, danach führt der Server "${mode}" aus.`,
+        "Schlafen legen",
+        true
+      );
+      if (!ok) return;
+      try {
+        await this._ws("ai_plugin/core/action", { action: "sleep" });
+        this._toast(`Sleep (${mode}) ausgelöst.`);
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+    } else if (act === "core-cfg-save") {
+      const g = (id) => this.shadowRoot.getElementById(`cc-${id}`);
+      const patch = {
+        ollama_url: g("ollama_url").value.trim(),
+        model_name: g("model_name").value.trim(),
+        warmup_on_start: g("warmup_on_start").checked,
+        qwen_tts_enabled: g("qwen_tts_enabled").checked,
+        qwen_real_url: g("qwen_real_url").value.trim(),
+        ha_enabled: g("ha_enabled").checked,
+        ha_url: g("ha_url").value.trim(),
+        half_life_days: parseFloat(g("half_life_days").value),
+        top_diary_hits: parseInt(g("top_diary_hits").value, 10),
+        vector_weight: parseFloat(g("vector_weight").value),
+        bm25_weight: parseFloat(g("bm25_weight").value),
+        vector_pool_size: parseInt(g("vector_pool_size").value, 10),
+        recent_history_limit: parseInt(g("recent_history_limit").value, 10),
+        graph_max_per_word: parseInt(g("graph_max_per_word").value, 10),
+        graph_max_total: parseInt(g("graph_max_total").value, 10),
+        ha_buffer_limit: parseInt(g("ha_buffer_limit").value, 10),
+        archive_retention_limit: parseInt(g("archive_retention_limit").value, 10),
+        idle_archive_seconds: parseInt(g("idle_archive_seconds").value, 10),
+        idle_check_interval: parseInt(g("idle_check_interval").value, 10),
+        archiver_timeout_seconds: parseInt(g("archiver_timeout_seconds").value, 10),
+        sleep_mode: g("sleep_mode").value,
+        primary_speaker: g("primary_speaker").value.trim(),
+        guest_speaker: g("guest_speaker").value.trim(),
+        ephemeral_prefixes: parseList(g("ephemeral_prefixes").value),
+        server_host: g("server_host").value.trim(),
+        server_port: parseInt(g("server_port").value, 10),
+        chroma_path: g("chroma_path").value.trim(),
+        chroma_collection: g("chroma_collection").value.trim(),
+        kuzu_path: g("kuzu_path").value.trim(),
+        db_name: g("db_name").value.trim(),
+      };
+      if (g("unlock-embed")?.checked) {
+        patch.embed_model = g("embed_model").value.trim();
+      }
+      try {
+        const r = await this._ws("ai_plugin/core/config/save", { patch });
+        this._coreConfig = r.config;
+        this._coreRestartFields = r.restart_required || [];
+        this._toast(
+          this._coreRestartFields.length
+            ? "Gespeichert (Neustart für Pfad/Port erforderlich)."
+            : "AI Core Konfiguration live übernommen!"
+        );
+        this._renderMain();
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+    } else if (act === "insert-ph") {
+      const ta = this.shadowRoot.getElementById("cc-archiver_prompt");
+      if (!ta) return;
+      const ph = t.dataset.ph;
+      const start = ta.selectionStart ?? ta.value.length;
+      const end = ta.selectionEnd ?? ta.value.length;
+      ta.value = ta.value.slice(0, start) + ph + ta.value.slice(end);
+      ta.focus();
+      ta.selectionStart = ta.selectionEnd = start + ph.length;
+      const chips = this.shadowRoot.getElementById("cc-prompt-chips");
+      if (chips) chips.innerHTML = this._promptChipsHtml(ta.value);
+    } else if (act === "core-prompt-save") {
+      const ta = this.shadowRoot.getElementById("cc-archiver_prompt");
+      try {
+        const r = await this._ws("ai_plugin/core/config/save", {
+          patch: { archiver_prompt: ta ? ta.value : "" },
+        });
+        this._coreConfig = r.config;
+        this._toast("Archivar-Prompt gespeichert!");
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+    } else if (act === "core-prompt-reset") {
+      const ok = await this._confirm("Archivar-Prompt zurücksetzen?", "Der aktuelle Prompt wird durch die Standard-Vorlage ersetzt.", "Zurücksetzen", true);
+      if (!ok) return;
+      try {
+        const r = await this._ws("ai_plugin/core/prompt/reset");
+        if (this._coreConfig) this._coreConfig.archiver_prompt = r.archiver_prompt;
+        this._toast("Archivar-Prompt zurückgesetzt.");
+        this._renderMain();
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+    } else if (act === "core-sec-save") {
+      const g = (id) => this.shadowRoot.getElementById(`cs-${id}`);
+      const patch = {
+        protect_sleep: g("protect_sleep").checked,
+        protect_wake: g("protect_wake").checked,
+        protect_chat: g("protect_chat").checked,
+        protect_tts: g("protect_tts").checked,
+        protect_models: g("protect_models").checked,
+        ip_whitelist_enabled: g("ip_whitelist_enabled").checked,
+        ip_whitelist: parseList(g("ip_whitelist").value),
+        trusted_proxies: parseList(g("trusted_proxies").value),
+        allowed_origins: parseList(g("allowed_origins").value),
+      };
+      try {
+        const r = await this._ws("ai_plugin/core/config/save", { patch });
+        this._coreConfig = r.config;
+        this._toast("Sicherheitseinstellungen auf AI Core aktualisiert!");
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+    } else if (act === "core-secret-set") {
+      const key = t.dataset.key;
+      const inp = this.shadowRoot.getElementById(key === "HA_TOKEN" ? "cs-ha-token" : "cs-admin-key");
+      const val = (inp?.value || "").trim();
+      if (key === "ADMIN_API_KEY" && val.length < 16) {
+        this._toast("ADMIN_API_KEY muss mindestens 16 Zeichen lang sein.", true);
+        return;
+      }
+      try {
+        const r = await this._ws("ai_plugin/core/secrets/set", { key, value: val });
+        this._coreSecrets = r.secrets || this._coreSecrets;
+        if (inp) inp.value = "";
+        this._toast(r.ha_synced ? `${key} aktualisiert & automatisch in HA synchronisiert!` : `${key} gespeichert!`);
+        this._renderMain();
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+    } else if (act === "core-secret-rotate") {
+      const ok = await this._confirm(
+        "ADMIN_API_KEY rotieren?",
+        "Erzeugt einen neuen Key auf AI Core und übernimmt ihn automatisch in Home Assistant. Andere direkte Clients müssen den neuen Key eintragen.",
+        "Jetzt rotieren",
+        true
+      );
+      if (!ok) return;
+      try {
+        const r = await this._ws("ai_plugin/core/secrets/rotate");
+        this._coreSecrets = r.secrets || this._coreSecrets;
+        this._rotatedKey = r.new_api_key || null;
+        this._toast("Neuer ADMIN_API_KEY generiert & in HA gespeichert!");
+        this._renderMain();
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+    } else if (act === "core-manifest") {
+      try {
+        this._coreManifest = await this._ws("ai_plugin/core/manifest");
+        this._renderMain();
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+    } else if (act === "core-logs-refresh") {
+      await this._loadCoreDetails();
+    }
+
+    // ── AI Core Memory CRUD ──────────────────────────────────────────────
+    else if (act === "cm-refresh") {
+      await this._loadCoreMemory(true);
+    } else if (act === "cm-buf-tog") {
+      try {
+        await this._ws("ai_plugin/core/memory/buffer/toggle", { msg_id: +t.dataset.id });
+        await this._loadCoreMemory(true);
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+    } else if (act === "cm-buf-del") {
+      const ok = await this._confirm("Nachricht löschen?", `Buffer-Eintrag #${t.dataset.id} dauerhaft aus SQLite entfernen?`, "Löschen", true);
+      if (!ok) return;
+      try {
+        await this._ws("ai_plugin/core/memory/buffer/delete", { msg_id: +t.dataset.id });
+        this._toast("Nachricht gelöscht.");
+        await this._loadCoreMemory(true);
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+    } else if (act === "cm-diary-del") {
+      const ok = await this._confirm("Tagebucheintrag löschen?", "Eintrag dauerhaft aus ChromaDB entfernen?", "Löschen", true);
+      if (!ok) return;
+      try {
+        await this._ws("ai_plugin/core/memory/diary/delete", { doc_id: t.dataset.id });
+        this._toast("Tagebucheintrag gelöscht.");
+        await this._loadCoreMemory(true);
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+    } else if (act === "cm-g-add") {
+      const subject = (this.shadowRoot.getElementById("cm-g-subj")?.value || "").trim();
+      const relationship = (this.shadowRoot.getElementById("cm-g-rel")?.value || "").trim();
+      const object = (this.shadowRoot.getElementById("cm-g-obj")?.value || "").trim();
+      if (!subject || !relationship || !object) {
+        this._toast("Bitte Subjekt, Beziehung und Objekt ausfüllen.", true);
+        return;
+      }
+      try {
+        await this._ws("ai_plugin/core/memory/graph/add", { subject, relationship, object });
+        this.shadowRoot.getElementById("cm-g-subj").value = "";
+        this.shadowRoot.getElementById("cm-g-rel").value = "";
+        this.shadowRoot.getElementById("cm-g-obj").value = "";
+        this._toast("Graph-Fakt gespeichert.");
+        await this._loadCoreMemory(true);
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+    } else if (act === "cm-g-del") {
+      const { subj, rel, obj } = t.dataset;
+      const ok = await this._confirm("Graph-Fakt löschen?", `"${subj} —[${rel}]→ ${obj}" wirklich entfernen?`, "Löschen", true);
+      if (!ok) return;
+      try {
+        await this._ws("ai_plugin/core/memory/graph/delete", { subject: subj, relationship: rel, object: obj });
+        this._toast("Graph-Fakt gelöscht.");
+        await this._loadCoreMemory(true);
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+    }
+
+    // ── Voice, Plugin Memory & MCP Actions ───────────────────────────────
+    else if (act === "enroll") {
+      this._enrollFor = t.dataset.p;
+      this._renderMain();
+    } else if (act === "enrollcancel") {
+      this._enrollFor = null;
+      this._renderMain();
+    } else if (act === "enrollgo") {
+      const sat = this.shadowRoot.querySelector('[data-act="enrollsat"]');
+      try {
+        const r = await this._ws("ai_plugin/voice/enroll", { person: t.dataset.p, satellite: sat.value });
+        this._toast(r.mode === "started" ? `${r.satellite} fragt jetzt — antworte normal.` : `Sage das Wake-Word an ${r.satellite}.`);
+        this._enrollFor = null;
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+      this._loadTabData();
+    } else if (act === "voicedel") {
+      const ok = await this._confirm("Stimme löschen?", `Gespeicherte Stimm-Fingerabdrücke von ${t.dataset.n} löschen?`, "Löschen", true);
+      if (!ok) return;
+      await this._ws("ai_plugin/voice/delete", { person: t.dataset.p });
+      this._toast("Stimme gelöscht.");
+      this._loadTabData();
+    } else if (act === "forget") {
+      const ok = await this._confirm("Fakt vergessen?", `"${t.dataset.fact}" aus dem Plugin-Gedächtnis löschen?`, "Vergessen", true);
+      if (!ok) return;
+      const r = await this._ws("ai_plugin/memory/forget", { key: t.dataset.key, index: +t.dataset.i, fact: t.dataset.fact });
+      this._toast(r.deleted ? "Gelöscht." : "Wurde zwischenzeitlich geändert — neu geladen.", !r.deleted);
+      this._loadTabData();
+    } else if (act === "factedit") {
+      this._factEdit = { key: t.dataset.key, i: +t.dataset.i };
+      this._renderMain();
+      this.shadowRoot.getElementById("factedit")?.focus();
+    } else if (act === "factcancel") {
+      this._factEdit = null;
+      this._renderMain();
+    } else if (act === "factsave") {
+      const ta = this.shadowRoot.getElementById("factedit");
+      const r = await this._ws("ai_plugin/memory/edit", { key: t.dataset.key, index: +t.dataset.i, fact: t.dataset.fact, new: ta ? ta.value : "" });
+      this._toast(r.saved ? "Gespeichert." : "Nicht gespeichert (leer, doppelt oder geändert).", !r.saved);
+      if (r.saved) this._factEdit = null;
+      this._loadTabData();
+    } else if (act === "factadd") {
+      const owner = this.shadowRoot.getElementById("factowner");
+      const input = this.shadowRoot.getElementById("factnew");
+      if (!input || !input.value.trim()) return;
+      const r = await this._ws("ai_plugin/memory/edit", { key: owner.value, new: input.value });
+      this._toast(r.saved ? "Hinzugefügt." : "Nicht hinzugefügt (leer oder schon vorhanden).", !r.saved);
+      this._loadTabData();
+    } else if (act === "diaryedit") {
+      this._diaryEdit = t.dataset.id;
+      this._renderMain();
+      this.shadowRoot.getElementById("diaryedit")?.focus();
+    } else if (act === "diarycancel") {
+      this._diaryEdit = null;
+      this._renderMain();
+    } else if (act === "diarysave") {
+      const ta = this.shadowRoot.getElementById("diaryedit");
+      const r = await this._ws("ai_plugin/diary/edit", { note: t.dataset.id, text: ta ? ta.value : "", expected: t.dataset.text });
+      this._toast(r.saved ? "Gespeichert." : "Nicht gespeichert.", !r.saved);
+      if (r.saved) this._diaryEdit = null;
+      this._loadTabData();
+    } else if (act === "diarydel") {
+      const ok = await this._confirm("Tagebuchnotiz löschen?", "Diese Plugin-Tagebuchnotiz entfernen?", "Löschen", true);
+      if (!ok) return;
+      await this._ws("ai_plugin/diary/delete", { note: t.dataset.id });
+      this._loadTabData();
+    } else if (act === "jobdel") {
+      const ok = await this._confirm("Eintrag abbrechen?", "Diesen geplanten Alarm/Timer abbrechen?", "Abbrechen", true);
+      if (!ok) return;
+      await this._ws("ai_plugin/schedule/cancel", { job: t.dataset.id });
+      this._loadTabData();
+    } else if (act === "mcprm") {
+      this._mcpEdit.splice(+t.dataset.pos, 1);
+      this._mcpEdit._dirty = true;
+      this._renderMain();
+      this._renderNav();
+    } else if (act === "mcpadd") {
+      this._mcpEdit.push(
+        t.dataset.t === "stdio"
+          ? { index: null, transport: "stdio", command: "", args: [], env: [], _dirty: true }
+          : { index: null, transport: "http", url: "", token_set: false, _dirty: true }
+      );
+      this._renderMain();
+      this._renderNav();
+    } else if (act === "presetadd") {
+      const val = this.shadowRoot.getElementById("presetval");
+      await this._addPreset(this._presetPick, val ? val.value : "");
+    } else if (act === "envadd") {
+      const s = this._mcpEdit[+t.dataset.pos];
+      s.env = s.env || [];
+      s.env.push({ name: "", value: "", is_set: false });
+      s._dirty = true;
+      this._renderMain();
+    } else if (act === "envrm") {
+      const s = this._mcpEdit[+t.dataset.pos];
+      s.env.splice(+t.dataset.j, 1);
+      s._dirty = true;
+      this._renderMain();
+      this._renderNav();
+    }
+  }
+
+  async _addPreset(key, value) {
+    try {
+      const server = await this._ws("ai_plugin/mcp/preset", value ? { key, value } : { key });
+      server._dirty = true;
+      this._mcpEdit.push(server);
+      this._presetPick = null;
+    } catch (err) {
+      this._toast(err.message || String(err), true);
+    }
+    this._renderMain();
+    this._renderNav();
+  }
+
+  _mcpDirty() {
+    if (!this._mcpEdit || !this._mcp) return false;
+    if (this._mcpEdit._dirty || this._mcpEdit.length !== this._mcp.servers.length) return true;
+    return this._mcpEdit.some((s) => s._dirty);
+  }
+
+  async _scanModels() {
+    const base = this._value("provider", "base_url");
+    const key = this._edits.provider && this._edits.provider.api_key;
+    try {
+      const r = await this._ws("ai_plugin/models", key ? { base_url: base, api_key: key } : { base_url: base });
+      this._models = r.models;
+      this._modelsError = r.error || (r.models.length ? null : "Server listet keine Modelle.");
+    } catch (err) {
+      this._modelsError = err.message || String(err);
+    }
+    this._renderMain();
+  }
+
+  async _saveAll() {
+    this._busy = true;
+    this._renderSaveBar();
+    let ok = true;
+    const order = [
+      "provider",
+      "llm_settings",
+      "vision_audio",
+      "system_fallback",
+      "web_search",
+      "memory",
+      "tools",
+      "admin_mcp",
+      "voice",
+      "ai_core",
+    ];
+    const sections = Object.keys(this._edits).sort((a, b) => order.indexOf(a) - order.indexOf(b));
+    for (const sid of sections) {
+      const values = { ...this._settings[sid].values, ...this._edits[sid] };
+      for (const f of this._settings[sid].fields) {
+        if (f.secret && !(f.name in this._edits[sid])) delete values[f.name];
+      }
+      try {
+        const r = await this._ws("ai_plugin/settings/save", {
+          section: sid,
+          values,
+          language: this._hass.language,
+        });
+        if (r.saved) {
+          delete this._edits[sid];
+          delete this._errors[sid];
+        } else {
+          ok = false;
+          this._errors[sid] = r.errors;
+          const first = Object.entries(r.errors)[0];
+          this._toast(
+            `${this._settings[sid].title || sid}: ${first ? `${this._fieldLabel(sid, first[0])} — ${first[1]}` : "nicht gespeichert"}`,
+            true
+          );
+        }
+      } catch (err) {
+        ok = false;
+        this._toast(err.message || String(err), true);
+      }
+    }
+
+    if (this._mcpDirty()) {
+      const servers = this._mcpEdit.map((s) => {
+        const out = { index: s.index, transport: s.transport };
+        if (s.transport === "stdio") {
+          out.command = s.command;
+          out.args = s.args || [];
+          out.env = (s.env || []).map((e) => {
+            const v = { name: e.name };
+            if (e.value) v.value = e.value;
+            if (e.from) v.from = e.from;
+            return v;
+          });
+        } else {
+          out.url = s.url;
+          if (s.token) out.token = s.token;
+        }
+        return out;
+      });
+      try {
+        const r = await this._ws("ai_plugin/mcp/save", { servers });
+        if (r.saved) {
+          this._mcpErrors = null;
+          this._mcpEdit = null;
+        } else {
+          ok = false;
+          this._mcpErrors = r.errors;
+          this._toast("MCP-Server nicht gespeichert.", true);
+        }
+      } catch (err) {
+        ok = false;
+        this._toast(err.message || String(err), true);
+      }
+    }
+
+    this._busy = false;
+    if (ok) this._toast("Gespeichert — Integration wird neu geladen…");
+    setTimeout(async () => {
+      await this._loadAll();
+    }, 1800);
+    this._render();
+  }
+
+  _toast(text, bad = false) {
+    const el = this.shadowRoot.getElementById("toast");
+    el.innerHTML = `<div class="toast ${bad ? "bad" : ""}">${esc(text)}</div>`;
+    clearTimeout(this._toastT);
+    this._toastT = setTimeout(() => (el.innerHTML = ""), bad ? 6000 : 3500);
+  }
+}
+
+if (!customElements.get("ai-studio-panel")) {
+  customElements.define("ai-studio-panel", AIStudioPanel);
+}

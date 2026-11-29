@@ -1,73 +1,66 @@
-"""AI Plugin — provider-agnostic AI orchestration for Home Assistant."""
+"""AI Plugin & AI Studio — provider-agnostic AI orchestration for Home Assistant."""
 
 from __future__ import annotations
+
+import logging
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 
-import logging
-
+from .activity import ActivityLog, async_watch_sentence_triggers
 from .const import (
     CONF_MCP_SERVERS,
     CONF_MEMORY_ENABLED,
     DEFAULT_MEMORY_ENABLED,
     DOMAIN,
 )
-from .music_ducking import async_setup_listening_duck
-from .timer_entities import async_setup_timer_entities
 from .diary import DiaryManager
+from .music_ducking import async_setup_listening_duck
 from .scheduler import Scheduler
-from .tools.memory import MemoryTool
+from .timer_entities import async_setup_timer_entities
 from .tools.ha_llm import HassToolSource
-from .tools.mcp_client import MCPToolRegistry
 from .tools.ha_local import HALocalToolRegistry
+from .tools.mcp_client import MCPToolRegistry
+from .tools.memory import MemoryTool
 from .voice_id import VoiceIDManager
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS = [Platform.CONVERSATION, Platform.AI_TASK, Platform.STT]
+PLATFORMS = [
+    Platform.CONVERSATION,
+    Platform.AI_TASK,
+    Platform.STT,
+    Platform.SENSOR,
+    Platform.BINARY_SENSOR,
+]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up AI Plugin from a config entry."""
-    # Home Assistant's own tools (HassTurnOn, GetLiveContext, exposed scripts)
-    # come built in; this Home Assistant's MCP server, if configured, is
-    # skipped. Other MCP servers are connected as before.
     server_configs: list[dict] = entry.options.get(CONF_MCP_SERVERS, [])
     mcp = MCPToolRegistry(
         server_configs, builtin=HassToolSource(hass), own_hosts=_own_hosts(hass)
     )
     await mcp.async_setup()
 
-    # Native persistent memory tool (no external dependencies). Off is for
-    # setups that bring their own memory: the tools, the facts block and the
-    # prompt rules go, the stored facts stay and return when it is back on.
     memory = (
         MemoryTool(hass.config.config_dir)
         if entry.options.get(CONF_MEMORY_ENABLED, DEFAULT_MEMORY_ENABLED)
         else None
     )
 
-    # Local discovery tools (list_areas / list_entities / get_entity /
-    # search_entities) hit HA registries directly — no MCP round-trip.
     ha_local = HALocalToolRegistry(hass)
 
-    # Voice recognition state (profiles, audio buffers, model). Created even
-    # when the feature is off, so turning it off can restore the pipelines.
     voice_id = VoiceIDManager(hass, entry)
     await voice_id.async_load()
 
-    # Alarms, reminders and commands for later. Stored, so they survive a restart.
     scheduler = Scheduler(hass, entry.entry_id)
     await scheduler.async_load()
 
-    # Notes about earlier conversations. Loaded even when the diary is off, so
-    # turning it back on finds the notes that are still within their days.
     diary = DiaryManager(hass, entry.entry_id)
     await diary.async_load()
 
-    # Store in hass.data so Orchestrator can retrieve it.
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = {
         "mcp": mcp,
         "memory": memory,
@@ -75,11 +68,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "voice_id": voice_id,
         "scheduler": scheduler,
         "diary": diary,
+        "activity": ActivityLog(),
     }
+    _watch_sentence_triggers(hass, entry)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     _schedule_pipeline_sync(hass, entry, voice_id)
     _refresh_tools_on_entity_changes(hass, entry, mcp)
+
+    # AI Studio sidebar panel (Control Center + optional AI Core bridge)
+    try:
+        from .panel import async_setup_panel  # noqa: PLC0415
+
+        await async_setup_panel(hass, entry)
+    except Exception:  # noqa: BLE001 — the assistant works without its page
+        _LOGGER.warning("AI Studio: sidebar page not available", exc_info=True)
 
     # Quieter music while any satellite listens.
     entry.async_on_unload(async_setup_listening_duck(hass))
@@ -100,15 +103,33 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         scheduler.async_unload()
     mcp: MCPToolRegistry | None = (entry_data or {}).get("mcp")
     if mcp is not None:
-        # Kill stdio subprocesses and close HTTP sessions to prevent zombies.
         await mcp.async_teardown()
 
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
 
+def _watch_sentence_triggers(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Record turns answered by an automation's sentence trigger in the Live Feed."""
+    activity: ActivityLog = hass.data[DOMAIN][entry.entry_id]["activity"]
+
+    def owns(conversation_id: str) -> bool:
+        if activity.knows(conversation_id):
+            return True
+        others = [
+            d.get("activity")
+            for eid, d in hass.data.get(DOMAIN, {}).items()
+            if eid != entry.entry_id and isinstance(d, dict) and d.get("activity")
+        ]
+        return not others
+
+    try:
+        entry.async_on_unload(async_watch_sentence_triggers(hass, activity, owns))
+    except Exception:  # noqa: BLE001
+        _LOGGER.debug("AI Studio: cannot watch sentence triggers", exc_info=True)
+
+
 def _own_hosts(hass: HomeAssistant) -> frozenset[str]:
-    """The names this Home Assistant is reached by, to know its own MCP server
-    among the configured ones."""
+    """The names this Home Assistant is reached by, to know its own MCP server."""
     hosts = {"localhost", "127.0.0.1", "::1", "homeassistant", "homeassistant.local"}
     from urllib.parse import urlparse  # noqa: PLC0415
 
@@ -124,7 +145,7 @@ def _own_hosts(hass: HomeAssistant) -> frozenset[str]:
         for kwargs in ({"allow_external": False}, {"allow_internal": False}):
             try:
                 hosts.add((urlparse(get_url(hass, **kwargs)).hostname or "").lower())
-            except Exception:  # noqa: BLE001 — NoURLAvailableError
+            except Exception:  # noqa: BLE001
                 pass
     except ImportError:
         pass
@@ -136,11 +157,7 @@ def _own_hosts(hass: HomeAssistant) -> frozenset[str]:
 
 
 def _schedule_pipeline_sync(hass: HomeAssistant, entry: ConfigEntry, voice_id) -> None:
-    """Switch pipelines to the STT pass-through (feature on) or back (off).
-
-    Waits for HA to finish starting: assist_pipeline and the wrapped STT
-    engines (HA Cloud loads late) must exist first.
-    """
+    """Switch pipelines to the STT pass-through (feature on) or back (off)."""
     from .voice_id import pipelines  # noqa: PLC0415
 
     async def _sync(_event=None) -> None:
@@ -151,7 +168,7 @@ def _schedule_pipeline_sync(hass: HomeAssistant, entry: ConfigEntry, voice_id) -
             elif voice_id.pipeline_originals:
                 await pipelines.async_restore(hass, entry, voice_id)
                 pipelines.remove_wrapper_entities(hass, entry)
-        except Exception:  # noqa: BLE001 — never block setup on this
+        except Exception:  # noqa: BLE001
             _LOGGER.warning("AI Plugin voice ID: pipeline update failed", exc_info=True)
 
     if getattr(hass, "is_running", True):
@@ -162,23 +179,13 @@ def _schedule_pipeline_sync(hass: HomeAssistant, entry: ConfigEntry, voice_id) -
         hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _sync)
 
 
-# Exposure and entity changes come in bursts (startup adds hundreds of
-# entities, a dialog exposes several); refresh once the burst has ended.
 _TOOL_REFRESH_DELAY_S = 2.0
 
 
 def _refresh_tools_on_entity_changes(
     hass: HomeAssistant, entry: ConfigEntry, mcp: MCPToolRegistry
 ) -> None:
-    """Fetch the MCP tool lists again when the entities behind them change.
-
-    Home Assistant's MCP server offers a tool only while an exposed entity
-    it acts on exists: HassListAddItem needs an exposed to-do list. The
-    list is otherwise read once at connect, which during startup happens
-    before slower integrations have created their entities (the to-do
-    tools were missing after a restart, 2026-10-27), and a list exposed
-    later stayed out of reach until the next restart.
-    """
+    """Fetch the MCP tool lists again when exposed entities change."""
     from homeassistant.const import EVENT_STATE_CHANGED  # noqa: PLC0415
 
     pending = None
@@ -203,6 +210,14 @@ def _refresh_tools_on_entity_changes(
         if pending is not None:
             pending.cancel()
 
+    if not getattr(hass, "is_running", True):
+        from homeassistant.const import EVENT_HOMEASSISTANT_STARTED  # noqa: PLC0415
+
+        async def _started(_event=None) -> None:
+            await mcp.async_refresh_tools()
+
+        hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _started)
+
     entry.async_on_unload(_cancel_pending)
     entry.async_on_unload(
         hass.bus.async_listen(EVENT_STATE_CHANGED, _entity_added_or_removed)
@@ -215,12 +230,19 @@ def _refresh_tools_on_entity_changes(
         entry.async_on_unload(
             async_listen_entity_updates(hass, "conversation", _schedule)
         )
-    except Exception:  # noqa: BLE001 — never block setup on this
+    except Exception:  # noqa: BLE001
         _LOGGER.debug("AI Plugin: exposure updates not available", exc_info=True)
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Integration removed: give the pipelines their original STT back."""
+    """Integration removed: clean up sidebar panel and restore STT pipelines."""
+    try:
+        from .panel import async_entry_removed  # noqa: PLC0415
+
+        await async_entry_removed(hass, entry)
+    except Exception:  # noqa: BLE001
+        _LOGGER.debug("AI Studio: sidebar page cleanup failed", exc_info=True)
+
     from .voice_id import pipelines  # noqa: PLC0415
 
     voice_id = VoiceIDManager(hass, entry)
