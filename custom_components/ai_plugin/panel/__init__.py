@@ -1,7 +1,7 @@
 """The AI Studio page in Home Assistant's sidebar.
 
 One plain web component (frontend/ai-studio-panel.js), served from this
-folder, talks to the admin-only websocket commands in api.py.
+folder, talks to the admin-only websocket commands in api.py and agent.py.
 """
 
 from __future__ import annotations
@@ -52,9 +52,11 @@ async def async_setup_panel(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Register the websocket commands, static frontend and sidebar entry."""
     state = _state(hass)
     if not state["api"]:
+        from .agent import async_register_agent_commands  # noqa: PLC0415
         from .api import async_register_commands  # noqa: PLC0415
 
         async_register_commands(hass)
+        async_register_agent_commands(hass)
         state["api"] = True
     if not _wanted(hass):
         await async_remove_panel(hass)
