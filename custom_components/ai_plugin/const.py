@@ -2,6 +2,10 @@
 
 DOMAIN = "ai_plugin"
 
+# Services
+SERVICE_GET_MODELS = "get_available_models"
+SERVICE_UPDATE_MODEL = "update_model"
+
 # Provider types (v1: OpenAI-compatible only; Gemini/Anthropic post-v1)
 PROVIDER_OPENAI_COMPAT = "openai_compat"
 
@@ -12,6 +16,8 @@ CONF_PROVIDER = "provider"
 CONF_BASE_URL = "base_url"
 CONF_MODEL = "model"
 CONF_API_KEY = "api_key"
+CONF_ACTIVE_MODEL = "active_model"
+
 
 # Web search options
 CONF_WEB_SEARCH_ENABLED = "web_search_enabled"

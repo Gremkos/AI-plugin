@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import logging
-
+import aiohttp
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.config import vol
 
 from .activity import ActivityLog, async_watch_sentence_triggers
 from .const import (
@@ -14,6 +15,11 @@ from .const import (
     CONF_MEMORY_ENABLED,
     DEFAULT_MEMORY_ENABLED,
     DOMAIN,
+    CONF_BASE_URL,
+    CONF_API_KEY,
+    CONF_ACTIVE_MODEL,
+    SERVICE_GET_MODELS,
+    SERVICE_UPDATE_MODEL,
 )
 from .diary import DiaryManager
 from .music_ducking import async_setup_listening_duck
@@ -35,6 +41,42 @@ PLATFORMS = [
     Platform.BINARY_SENSOR,
 ]
 
+_TOOL_REFRESH_DELAY_S = 2.0
+
+async def _async_get_available_models(hass: HomeAssistant, entry: ConfigEntry, call: dict) -> dict:
+    """Fetch models from the configured provider."""
+    base_url = entry.options.get(CONF_BASE_URL) or entry.data.get(CONF_BASE_URL)
+    api_key = entry.options.get(CONF_API_KEY) or entry.data.get(CONF_API_KEY)
+
+    if not base_url:
+        return {"error": "No base URL configured in AI Plugin options."}
+
+    async with aiohttp.ClientSession() as session:
+        try:
+            async with session.get(f"{base_url.rstrip('/')}/models", headers={"Authorization": f"Bearer {api_key}" if api_key else ""}) as resp:
+                if resp.status == 200:
+                    data = await resp.json()
+                    if "data" in data:
+                        models = [m["id"] for m in data["data"]]
+                    elif "models" in data:
+                        models = [m["name"] for m in data["models"]]
+                    else:
+                        models = []
+                    return {"models": models}
+                else:
+                    return {"error": f"Provider returned status {resp.status}"}
+        except Exception as e:
+            return {"error": str(e)}
+
+async def _async_update_model(hass: HomeAssistant, entry: ConfigEntry, call: dict) -> None:
+    """Update the active model in the configuration entry."""
+    new_model = call.get("model")
+    if not new_model:
+        return
+    
+    new_options = dict(entry.options)
+    new_options[CONF_ACTIVE_MODEL] = new_model
+    hass.config_entries.async_update_entry(entry, options=new_options)
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up AI Plugin from a config entry."""
@@ -51,7 +93,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
 
     ha_local = HALocalToolRegistry(hass)
-
     voice_id = VoiceIDManager(hass, entry)
     await voice_id.async_load()
 
@@ -79,7 +120,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # AI Studio sidebar panel (Control Center + optional AI Core bridge)
     try:
         from .panel import async_setup_panel  # noqa: PLC0415
-
         await async_setup_panel(hass, entry)
     except Exception:  # noqa: BLE001 — the assistant works without its page
         _LOGGER.warning("AI Studio: sidebar page not available", exc_info=True)
@@ -92,6 +132,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     # Reload the entry when options change so Orchestrator picks up new settings.
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
+
+    # Register services for model selection
+    hass.services.async_register(DOMAIN, "get_available_models", schema=vol.Schema({{vol.Required("entity_id"): str}}), callback=lambda h, e, c: _async_get_available_models(h, e, c))
+    hass.services.async_register(DOMAIN, "update_model", schema=vol.Schema({{vol.Required("model"): str}}), callback=lambda h, e, c: _async_update_model(h, e, c))
+
     return True
 
 
@@ -179,8 +224,6 @@ def _schedule_pipeline_sync(hass: HomeAssistant, entry: ConfigEntry, voice_id) -
         hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _sync)
 
 
-_TOOL_REFRESH_DELAY_S = 2.0
-
 
 def _refresh_tools_on_entity_changes(
     hass: HomeAssistant, entry: ConfigEntry, mcp: MCPToolRegistry
@@ -217,7 +260,6 @@ def _refresh_tools_on_entity_changes(
             await mcp.async_refresh_tools()
 
         hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _started)
-
     entry.async_on_unload(_cancel_pending)
     entry.async_on_unload(
         hass.bus.async_listen(EVENT_STATE_CHANGED, _entity_added_or_removed)
@@ -242,7 +284,6 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
         await async_entry_removed(hass, entry)
     except Exception:  # noqa: BLE001
         _LOGGER.debug("AI Studio: sidebar page cleanup failed", exc_info=True)
-
     from .voice_id import pipelines  # noqa: PLC0415
 
     voice_id = VoiceIDManager(hass, entry)
