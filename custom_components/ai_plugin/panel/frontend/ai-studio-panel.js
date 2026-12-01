@@ -3401,10 +3401,7 @@ class AIStudioPanel extends HTMLElement {
       this._setEdit("provider", "model", t.dataset.m);
       this._modelOpen = false;
       this._renderMain();
-      this._ws("ai_plugin/update_model", { model: t.dataset.m });
-      return;
     }
-
 
     // ── AI Core Actions ──────────────────────────────────────────────────
     else if (act === "core-test") {
@@ -3901,7 +3898,7 @@ class AIStudioPanel extends HTMLElement {
     const base = this._value("provider", "base_url");
     const key = this._edits.provider && this._edits.provider.api_key;
     try {
-      const r = await this._ws("ai_plugin/get_available_models", key ? { base_url: base, api_key: key } : { base_url: base });
+      const r = await this._ws("ai_plugin/models", key ? { base_url: base, api_key: key } : { base_url: base });
       this._models = r.models;
       this._modelsError = r.error || (r.models.length ? null : this._t("Server listet keine Modelle.", "The server lists no models."));
     } catch (err) {
