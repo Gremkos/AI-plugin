@@ -16,8 +16,10 @@ from homeassistant.components import ai_task
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
+from .const import CONF_MODEL, DOMAIN
 from .exceptions import OrchestratorError
 from .providers.openai_compat import OpenAICompatProvider
 
@@ -69,6 +71,13 @@ class AIPluginTaskEntity(ai_task.AITaskEntity):
         self.hass = hass
         self._entry = entry
         self._attr_unique_id = f"{entry.entry_id}-ai-task"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, entry.entry_id)},
+            name=entry.title,
+            manufacturer="AI Plugin",
+            model=entry.options.get(CONF_MODEL),
+            entry_type=DeviceEntryType.SERVICE,
+        )
         self._provider = OpenAICompatProvider.from_options(dict(entry.options))
 
     async def _async_generate_data(

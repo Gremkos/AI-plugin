@@ -1,10 +1,10 @@
 """Persistent Agent/Chat backend for AI Studio (SQLite-backed).
 
-Stores conversations in a dedicated SQLite database inside Home Assistant's
-`.storage` directory (automatically migrating existing JSON chats on first run),
-authenticates turns with the logged-in HA admin user, supports multimodal image
-and text/code file attachments, live delta streaming, chat renaming, and
-per-chat memory toggling via the `[Chat]` ephemeral prefix.
+Stores conversations and retention settings in a dedicated SQLite database
+inside Home Assistant's `.storage` directory (automatically migrating existing
+JSON chats on first run), authenticates turns with the logged-in HA admin user,
+supports multimodal image and text/code file attachments, live delta streaming,
+chat renaming, and per-chat memory toggling via the `[Chat]` ephemeral prefix.
 """
 
 from __future__ import annotations
@@ -34,8 +34,13 @@ _LEGACY_STORAGE_VERSION = 1
 _LEGACY_STORAGE_KEY = f"{DOMAIN}_agent_chats"
 _STORE_DATA_KEY = "_agent_store"
 
-_MAX_CHATS = 500
-_MAX_MESSAGES = 1000
+_DEFAULT_MAX_CHATS = 500
+_DEFAULT_MAX_MESSAGES = 1000
+_MIN_CHATS = 10
+_MAX_CHATS_LIMIT = 50_000
+_MIN_MESSAGES = 20
+_MAX_MESSAGES_LIMIT = 50_000
+
 _MAX_IMAGES = 4
 _MAX_FILES = 5
 _MAX_FILE_CHARS = 120_000
@@ -86,6 +91,14 @@ def _now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def _clamp_int(val: Any, default: int, lo: int, hi: int) -> int:
+    try:
+        parsed = int(val)
+    except (TypeError, ValueError):
+        return default
+    return max(lo, min(hi, parsed))
+
+
 def _clean_b64(raw: str) -> str:
     data = str(raw or "").strip()
     if "," in data and data.lower().startswith("data:"):
@@ -123,7 +136,7 @@ def _loads_list(raw: str | None) -> list[Any]:
 
 
 class AgentChatStore:
-    """Async SQLite store for Agent chat histories in HA `.storage`."""
+    """Async SQLite store for Agent chat histories & settings in HA `.storage`."""
 
     def __init__(self, hass: HomeAssistant) -> None:
         self._hass = hass
@@ -143,10 +156,31 @@ class AgentChatStore:
         conn.execute("PRAGMA foreign_keys=ON;")
         return conn
 
+    def _get_limits(self, conn: sqlite3.Connection) -> tuple[int, int]:
+        rows = conn.execute(
+            "SELECT key, value FROM settings WHERE key IN ('max_chats', 'max_messages')"
+        ).fetchall()
+        raw = {r["key"]: r["value"] for r in rows}
+        max_chats = _clamp_int(
+            raw.get("max_chats"), _DEFAULT_MAX_CHATS, _MIN_CHATS, _MAX_CHATS_LIMIT
+        )
+        max_messages = _clamp_int(
+            raw.get("max_messages"),
+            _DEFAULT_MAX_MESSAGES,
+            _MIN_MESSAGES,
+            _MAX_MESSAGES_LIMIT,
+        )
+        return max_chats, max_messages
+
     def _init_schema_sync(self) -> int:
         with self._connect() as conn:
             conn.executescript(
                 """
+                CREATE TABLE IF NOT EXISTS settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS chats (
                     id TEXT PRIMARY KEY,
                     title TEXT NOT NULL,
@@ -192,7 +226,8 @@ class AgentChatStore:
 
     def _import_legacy_sync(self, chats: list[dict[str, Any]]) -> None:
         with self._connect() as conn:
-            for c in chats[:_MAX_CHATS]:
+            max_chats, max_messages = self._get_limits(conn)
+            for c in chats[:max_chats]:
                 cid = str(c.get("id") or ulid_util.ulid_now())
                 now = _now_iso()
                 conn.execute(
@@ -211,7 +246,7 @@ class AgentChatStore:
                         str(c.get("updated_at") or now),
                     ),
                 )
-                for m in (c.get("messages") or [])[-_MAX_MESSAGES:]:
+                for m in (c.get("messages") or [])[-max_messages:]:
                     conn.execute(
                         """
                         INSERT INTO messages (
@@ -243,7 +278,11 @@ class AgentChatStore:
         if count == 0:
             try:
                 legacy = await self._legacy_store.async_load()
-                if isinstance(legacy, dict) and isinstance(legacy.get("chats"), list) and legacy["chats"]:
+                if (
+                    isinstance(legacy, dict)
+                    and isinstance(legacy.get("chats"), list)
+                    and legacy["chats"]
+                ):
                     await self._hass.async_add_executor_job(
                         self._import_legacy_sync, legacy["chats"]
                     )
@@ -255,8 +294,84 @@ class AgentChatStore:
                 _LOGGER.debug("Legacy chat migration skipped: %s", exc)
         self._ready = True
 
+    def _get_settings_sync(self) -> dict[str, int]:
+        with self._connect() as conn:
+            max_chats, max_messages = self._get_limits(conn)
+            row = conn.execute("SELECT COUNT(*) AS cnt FROM chats").fetchone()
+            chat_count = int(row["cnt"]) if row else 0
+            return {
+                "max_chats": max_chats,
+                "max_messages": max_messages,
+                "chat_count": chat_count,
+            }
+
+    def _save_settings_sync(
+        self,
+        max_chats: int | None,
+        max_messages: int | None,
+    ) -> dict[str, int]:
+        with self._connect() as conn:
+            cur_chats, cur_msgs = self._get_limits(conn)
+            new_chats = (
+                _clamp_int(max_chats, cur_chats, _MIN_CHATS, _MAX_CHATS_LIMIT)
+                if max_chats is not None
+                else cur_chats
+            )
+            new_msgs = (
+                _clamp_int(max_messages, cur_msgs, _MIN_MESSAGES, _MAX_MESSAGES_LIMIT)
+                if max_messages is not None
+                else cur_msgs
+            )
+            conn.execute(
+                """
+                INSERT INTO settings (key, value) VALUES ('max_chats', ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (str(new_chats),),
+            )
+            conn.execute(
+                """
+                INSERT INTO settings (key, value) VALUES ('max_messages', ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (str(new_msgs),),
+            )
+            # Prune excess chats & messages if limits were lowered
+            conn.execute(
+                """
+                DELETE FROM chats
+                WHERE id NOT IN (
+                    SELECT id FROM chats ORDER BY updated_at DESC LIMIT ?
+                )
+                """,
+                (new_chats,),
+            )
+            conn.execute(
+                """
+                DELETE FROM messages
+                WHERE id NOT IN (
+                    SELECT id FROM (
+                        SELECT id, ROW_NUMBER() OVER (
+                            PARTITION BY chat_id ORDER BY id DESC
+                        ) AS rn
+                        FROM messages
+                    )
+                    WHERE rn <= ?
+                )
+                """,
+                (new_msgs,),
+            )
+            row = conn.execute("SELECT COUNT(*) AS cnt FROM chats").fetchone()
+            chat_count = int(row["cnt"]) if row else 0
+            return {
+                "max_chats": new_chats,
+                "max_messages": new_msgs,
+                "chat_count": chat_count,
+            }
+
     def _list_sync(self) -> list[dict[str, Any]]:
         with self._connect() as conn:
+            max_chats, _ = self._get_limits(conn)
             rows = conn.execute(
                 """
                 SELECT
@@ -269,7 +384,7 @@ class AgentChatStore:
                 ORDER BY c.updated_at DESC
                 LIMIT ?
                 """,
-                (_MAX_CHATS,),
+                (max_chats,),
             ).fetchall()
             return [
                 {
@@ -284,7 +399,9 @@ class AgentChatStore:
                 for r in rows
             ]
 
-    def _summary_sync(self, conn: sqlite3.Connection, chat_id: str) -> dict[str, Any] | None:
+    def _summary_sync(
+        self, conn: sqlite3.Connection, chat_id: str
+    ) -> dict[str, Any] | None:
         row = conn.execute(
             """
             SELECT
@@ -361,6 +478,7 @@ class AgentChatStore:
         clean_title = title.strip()[:80] or "Neuer Chat"
         auto_titled = 0 if title.strip() else 1
         with self._connect() as conn:
+            max_chats, _ = self._get_limits(conn)
             conn.execute(
                 """
                 INSERT INTO chats
@@ -384,7 +502,7 @@ class AgentChatStore:
                     SELECT id FROM chats ORDER BY updated_at DESC LIMIT ?
                 )
                 """,
-                (_MAX_CHATS,),
+                (max_chats,),
             )
         return {
             "id": chat_id,
@@ -449,6 +567,8 @@ class AgentChatStore:
             if chat is None:
                 return None
 
+            _, max_messages = self._get_limits(conn)
+
             conn.execute(
                 """
                 INSERT INTO messages (
@@ -483,7 +603,7 @@ class AgentChatStore:
                     LIMIT ?
                 )
                 """,
-                (chat_id, chat_id, _MAX_MESSAGES),
+                (chat_id, chat_id, max_messages),
             )
 
             cnt_row = conn.execute(
@@ -530,6 +650,23 @@ class AgentChatStore:
                 params,
             )
             return self._summary_sync(conn, chat_id)
+
+    async def async_get_settings(self) -> dict[str, int]:
+        async with self._lock:
+            await self._ensure_ready()
+            return await self._hass.async_add_executor_job(self._get_settings_sync)
+
+    async def async_save_settings(
+        self,
+        *,
+        max_chats: int | None = None,
+        max_messages: int | None = None,
+    ) -> dict[str, int]:
+        async with self._lock:
+            await self._ensure_ready()
+            return await self._hass.async_add_executor_job(
+                self._save_settings_sync, max_chats, max_messages
+            )
 
     async def async_list(self) -> list[dict[str, Any]]:
         async with self._lock:
@@ -608,6 +745,35 @@ def _loaded_entry(hass: HomeAssistant, entry_id: str | None):
 
 
 # ── WebSocket commands ───────────────────────────────────────────────────────
+
+
+@websocket_api.websocket_command({vol.Required("type"): "ai_plugin/agent/settings/get"})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_agent_settings_get(
+    hass: HomeAssistant, connection, msg: dict[str, Any]
+) -> None:
+    settings = await _get_store(hass).async_get_settings()
+    connection.send_result(msg["id"], settings)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "ai_plugin/agent/settings/save",
+        vol.Optional("max_chats"): vol.Coerce(int),
+        vol.Optional("max_messages"): vol.Coerce(int),
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_agent_settings_save(
+    hass: HomeAssistant, connection, msg: dict[str, Any]
+) -> None:
+    settings = await _get_store(hass).async_save_settings(
+        max_chats=msg.get("max_chats"),
+        max_messages=msg.get("max_messages"),
+    )
+    connection.send_result(msg["id"], settings)
 
 
 @websocket_api.websocket_command({vol.Required("type"): "ai_plugin/agent/list"})
@@ -929,6 +1095,8 @@ async def ws_agent_send(hass: HomeAssistant, connection, msg: dict[str, Any]) ->
 
 
 _AGENT_COMMANDS = (
+    ws_agent_settings_get,
+    ws_agent_settings_save,
     ws_agent_list,
     ws_agent_get,
     ws_agent_create,
