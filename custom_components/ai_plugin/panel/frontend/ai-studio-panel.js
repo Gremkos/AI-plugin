@@ -1155,6 +1155,8 @@ class AIStudioPanel extends HTMLElement {
     this._agentLoaded = false;
     this._codeBlocks = [];
     this._renameChatId = null;
+    this._agentSettings = { max_chats: 40, max_messages: 120 };
+    this._agentTotalChats = 0;
 
     this._busy = false;
     this._started = false;
@@ -1275,6 +1277,8 @@ class AIStudioPanel extends HTMLElement {
       "ai_plugin/agent/create",
       "ai_plugin/agent/update",
       "ai_plugin/agent/delete",
+      "ai_plugin/agent/settings/get",
+      "ai_plugin/agent/settings/save",
     ]);
     if (this._entryId && !("entry_id" in msg) && !noEntry.has(type)) {
       msg.entry_id = this._entryId;
@@ -1366,6 +1370,98 @@ class AIStudioPanel extends HTMLElement {
         this._renderAgentSidebarOnly();
         this._toast(this._t("Chat umbenannt.", "Chat renamed."));
       }
+    } catch (err) {
+      this._toast(err.message || String(err), true);
+    }
+  }
+
+  async _openAgentSettingsModal() {
+    try {
+      const r = await this._ws("ai_plugin/agent/settings/get");
+      if (r?.settings) this._agentSettings = r.settings;
+      if (typeof r?.total_chats === "number") this._agentTotalChats = r.total_chats;
+    } catch (err) {
+      this._toast(err.message || String(err), true);
+      return;
+    }
+    const maxChats = this._agentSettings?.max_chats ?? 40;
+    const maxMsgs = this._agentSettings?.max_messages ?? 120;
+    const box = this.shadowRoot.getElementById("modal-slot");
+    box.innerHTML = `
+      <div class="overlay">
+        <div class="modal">
+          <h3>${this._t("Chat-Speicher & Verlauf", "Chat Storage & History")}</h3>
+          <div class="small">${this._t(
+            `Aktuell gespeicherte Chats in Home Assistant: ${this._agentTotalChats}`,
+            `Currently stored chats in Home Assistant: ${this._agentTotalChats}`
+          )}</div>
+          <div class="fg">
+            <label>${this._t("Maximale Chats (1 – 500)", "Maximum saved chats (1 – 500)")}</label>
+            <input id="ag-set-max-chats" type="number" min="1" max="500" value="${esc(maxChats)}">
+          </div>
+          <div class="fg">
+            <label>${this._t("Max. Nachrichten pro Chat (10 – 1000)", "Max messages per chat (10 – 1000)")}</label>
+            <input id="ag-set-max-messages" type="number" min="10" max="1000" value="${esc(maxMsgs)}">
+          </div>
+          <div id="ag-set-warn"></div>
+          <div class="row" style="justify-content:flex-end;">
+            <button type="button" class="btn ghost sm" data-act="ag-settings-cancel">${this._t("Abbrechen", "Cancel")}</button>
+            <button type="button" class="btn sm" data-act="ag-settings-save">${this._t("Speichern", "Save")}</button>
+          </div>
+        </div>
+      </div>`;
+    this._updateAgentSettingsWarning();
+    requestAnimationFrame(() => {
+      this.shadowRoot.getElementById("ag-set-max-chats")?.focus();
+    });
+  }
+
+  _updateAgentSettingsWarning() {
+    const warn = this.shadowRoot?.getElementById("ag-set-warn");
+    const inp = this.shadowRoot?.getElementById("ag-set-max-chats");
+    if (!warn || !inp) return;
+    const val = parseInt(inp.value, 10);
+    if (!Number.isNaN(val) && val >= 1 && this._agentTotalChats > val) {
+      const diff = this._agentTotalChats - val;
+      warn.innerHTML = `<div class="notice amber">${this._t(
+        `Hinweis: Die ${diff} ältesten Chats werden beim Speichern automatisch entfernt.`,
+        `Note: The ${diff} oldest chats will be removed upon saving.`
+      )}</div>`;
+    } else {
+      warn.innerHTML = "";
+    }
+  }
+
+  _closeAgentSettingsModal() {
+    const box = this.shadowRoot.getElementById("modal-slot");
+    if (box) box.innerHTML = "";
+  }
+
+  async _submitAgentSettingsModal() {
+    const maxChats = parseInt(this.shadowRoot.getElementById("ag-set-max-chats")?.value || "", 10);
+    const maxMessages = parseInt(this.shadowRoot.getElementById("ag-set-max-messages")?.value || "", 10);
+    if (Number.isNaN(maxChats) || maxChats < 1 || maxChats > 500 || Number.isNaN(maxMessages) || maxMessages < 10 || maxMessages > 1000) {
+      this._toast(this._t("Bitte gültige Werte eingeben.", "Please enter valid limits."), true);
+      return;
+    }
+    this._closeAgentSettingsModal();
+    try {
+      const r = await this._ws("ai_plugin/agent/settings/save", {
+        max_chats: maxChats,
+        max_messages: maxMessages,
+      });
+      if (r?.settings) this._agentSettings = r.settings;
+      if (typeof r?.total_chats === "number") this._agentTotalChats = r.total_chats;
+      await this._loadAgentList(false);
+      if (this._agentChat && !this._agentChats.some((c) => c.id === this._agentChat.id)) {
+        this._agentChat = null;
+        if (this._agentChats.length) {
+          await this._selectAgentChat(this._agentChats[0].id);
+          return;
+        }
+        this._renderMain();
+      }
+      this._toast(this._t("Speicher-Limits aktualisiert.", "Storage limits updated."));
     } catch (err) {
       this._toast(err.message || String(err), true);
     }
@@ -1607,6 +1703,9 @@ class AIStudioPanel extends HTMLElement {
     try {
       const r = await this._ws("ai_plugin/agent/list");
       this._agentChats = r.chats || [];
+      if (r.settings) this._agentSettings = r.settings;
+      if (typeof r.total_chats === "number") this._agentTotalChats = r.total_chats;
+      else this._agentTotalChats = this._agentChats.length;
       this._agentLoaded = true;
       if (openFirst && !this._agentChat && this._agentChats.length) {
         await this._selectAgentChat(this._agentChats[0].id);
@@ -1663,6 +1762,7 @@ class AIStudioPanel extends HTMLElement {
     try {
       await this._ws("ai_plugin/agent/delete", { chat_id: chatId });
       this._agentChats = this._agentChats.filter((c) => c.id !== chatId);
+      this._agentTotalChats = this._agentChats.length;
       if (this._agentChat?.id === chatId) {
         this._agentChat = null;
         if (this._agentChats.length) {
@@ -1713,6 +1813,7 @@ class AIStudioPanel extends HTMLElement {
           updated_at: created.chat.updated_at,
           count: 0,
         });
+        this._agentTotalChats = this._agentChats.length;
       } catch (e) {
         this._toast(`Agent: ${e.message || e}`, true);
         return;
@@ -2243,6 +2344,7 @@ class AIStudioPanel extends HTMLElement {
               <span>${this._agentMemory ? this._t("Gedächtnis", "Memory") : "[Chat]"}</span>
               <span class="switch"><input type="checkbox" id="ag-mem-toggle" ${this._agentMemory ? "checked" : ""}><i></i></span>
             </label>
+            <button type="button" class="btn ghost sm" data-act="ag-settings" title="${this._t("Chat-Speicher & Limits", "Chat storage & limits")}" style="padding:5px 8px;">${icon("M12 15a3 3 0 100-6 3 3 0 000 6zM19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-2 2 2 2 0 01-2-2v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83 0 2 2 0 010-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 01-2-2 2 2 0 012-2h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 010-2.83 2 2 0 012.83 0l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 012-2 2 2 0 012 2v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 0 2 2 0 010 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 012 2 2 2 0 01-2 2h-.09a1.65 1.65 0 00-1.51 1z", 14)}</button>
           </div>
 
           <div class="agent-msgs" id="ag-msgs">
@@ -2841,59 +2943,51 @@ class AIStudioPanel extends HTMLElement {
     </div>`;
   }
 
-  _coreLogsHtml() {
-    const q = this._logFilter.trim().toLowerCase();
-    const list = (this._coreLogs || []).filter((e) => {
-      if (this._logLevel !== "ALL" && e.level !== this._logLevel) return false;
-      if (q && !`${e.tag} ${e.message} ${e.ts}`.toLowerCase().includes(q)) return false;
+_coreLogsHtml() {
+    const q = (this._logFilter || "").toLowerCase();
+    const lvl = this._logLevel || "ALL";
+    const rows = (this._coreLogs || []).filter((e) => {
+      if (lvl !== "ALL" && String(e.level || "").toUpperCase() !== lvl) return false;
+      if (q && !`${e.tag || ""} ${e.msg || ""} ${e.ts || ""}`.toLowerCase().includes(q)) return false;
       return true;
     });
-    if (!list.length) return `<div class="empty">${this._t("Keine passenden Log-Einträge.", "No matching log entries.")}</div>`;
-    return list
+    if (!rows.length) {
+      return `<div class="empty">${this._t("Keine Log-Einträge vorhanden.", "No log entries available.")}</div>`;
+    }
+    return rows
       .map(
-        (e) => `<div class="lline ${esc(e.level)}">
-          <span class="ts">${esc(e.ts)}</span>
-          <span class="tg">[${esc(e.tag)}]</span>
-          <span class="mg">${esc(e.message)}</span>
+        (e) => `<div class="lline ${esc(String(e.level || "INFO").toUpperCase())}">
+          <span class="ts">${esc(e.ts || "")}</span>
+          <span class="tg">[${esc(e.tag || e.level || "LOG")}]</span>
+          <span class="mg">${esc(e.msg || "")}</span>
         </div>`
       )
       .join("");
   }
 
   _renderCoreLogsOnly() {
-    const box = this.shadowRoot.getElementById("cc-log-box");
+    const box = this.shadowRoot?.getElementById("cc-log-box");
     if (!box) return;
+    const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
     box.innerHTML = this._coreLogsHtml();
-    box.scrollTop = box.scrollHeight;
+    if (atBottom) box.scrollTop = box.scrollHeight;
   }
 
   // ── VIEW 3: MODEL ──────────────────────────────────────────────────────
 
   _viewModel() {
     return `<div class="cols">
-      ${this._sectionCard("provider", {
-        title: this._t("Modell-Server (Provider)", "Model server (Provider)"),
-        sub: this._t(
-          "OpenAI-kompatibler Endpunkt (Ollama, AI Core :8001/v1, LM Studio, llama.cpp…).",
-          "Any OpenAI-compatible endpoint (Ollama, AI Core :8001/v1, LM Studio, llama.cpp…)."
-        ),
-      })}
-      ${this._sectionCard("llm_settings", {
-        title: this._t("Modell-Tuning & Antwortverhalten", "Model tuning & response behavior"),
-      })}
+      ${this._sectionCard("provider")}
+      ${this._sectionCard("llm_settings")}
     </div>`;
   }
 
-  // ── VIEW 4: DIALOG & VISION ────────────────────────────────────────────
+  // ── VIEW 4: DIALOG ─────────────────────────────────────────────────────
 
   _viewDialog() {
     return `<div class="cols">
-      ${this._sectionCard("vision_audio", {
-        title: this._t("Sprache, Kamera-Vision & Audio", "Voice, camera vision & audio"),
-      })}
-      ${this._sectionCard("system_fallback", {
-        title: this._t("System, Offline-Fallback & Standort", "System, offline fallback & location"),
-      })}
+      ${this._sectionCard("vision_audio")}
+      ${this._sectionCard("system_fallback")}
     </div>`;
   }
 
@@ -2901,215 +2995,203 @@ class AIStudioPanel extends HTMLElement {
 
   _viewVoice() {
     const v = this._voice;
-    const settings = this._sectionCard("voice", {
-      title: this._t("Stimmerkennung (TitaNet-small)", "Voice recognition (TitaNet-small)"),
-    });
-    if (!v) return `<div class="cols">${settings}<div class="card"><div class="loading">${this._t("Scanne Stimmen…", "Scanning voices…")}</div></div></div>`;
-
-    const sats = v.satellites || [];
-    const people = (v.people || [])
-      .map((p) => {
-        const enrolling = this._enrollFor === p.id;
-        return `<div class="person">
+    const people = v?.people || [];
+    const devices = v?.devices || [];
+    const personCards = people
+      .map(
+        (p) => `<div class="person">
           <div class="head">
-            <div class="avatar ${p.samples ? "" : "off"}">${esc((p.name || "?").trim().charAt(0).toUpperCase())}</div>
-            <div>
-              <div style="font-weight:700">${esc(p.name)}</div>
-              <div class="small">${p.samples ? `${p.samples} ${this._t("Samples", "samples")}` : this._t("nicht eingelernt", "not enrolled")}</div>
+            <div class="avatar ${p.enrolled ? "" : "off"}">${esc((p.name || "?")[0].toUpperCase())}</div>
+            <div style="flex:1; min-width:0;">
+              <div style="font-weight:700; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(p.name)}</div>
+              <div class="small">${p.enrolled ? `${p.samples || 1} ${this._t("Stimmproben", "voice samples")}` : this._t("Nicht eingelernt", "Not enrolled")}</div>
             </div>
+            ${p.enrolled ? `<button class="x" data-act="voice-del" data-person="${esc(p.id || p.name)}" title="${this._t("Stimmprofil löschen", "Delete voice profile")}">×</button>` : ""}
           </div>
-          ${p.rooms.length ? `<div class="bars">${p.rooms.map((r) => `<div class="bar" style="grid-template-columns:1fr 70px 26px"><em>${esc(r.room)}</em><div class="track"><div class="fill" style="width:${Math.min(100, r.samples * 10)}%"></div></div><span>${r.samples}</span></div>`).join("")}</div>` : ""}
-          ${enrolling
-            ? `<select data-act="enrollsat">${sats.map((s) => `<option value="${esc(s.device_id)}">${esc(s.name)}</option>`).join("")}</select>
-               <div class="row"><button class="btn sm" data-act="enrollgo" data-p="${esc(p.id)}">${this._t("Auf Satellit starten", "Start on satellite")}</button><button class="btn ghost sm" data-act="enrollcancel">${this._t("Abbrechen", "Cancel")}</button></div>`
-            : `<div class="row">${v.enabled && sats.length ? `<button class="btn sm" data-act="enroll" data-p="${esc(p.id)}">${p.samples ? this._t("Samples ergänzen", "Add samples") : this._t("Einlernen", "Enroll")}</button>` : ""}
-               ${p.samples ? `<button class="btn danger sm" data-act="voicedel" data-p="${esc(p.id)}" data-n="${esc(p.name)}">${this._t("Löschen", "Delete")}</button>` : ""}</div>`}
-        </div>`;
-      })
+          ${devices.length
+            ? `<div class="row">
+                <select id="vp-dev-${esc(p.id || p.name)}">${devices.map((d) => `<option value="${esc(d.id || d)}">${esc(d.name || d)}</option>`).join("")}</select>
+                <button class="btn ghost sm" data-act="voice-enroll" data-person="${esc(p.id || p.name)}">${this._t("Einlernen", "Enroll")}</button>
+              </div>`
+            : ""}
+        </div>`
+      )
       .join("");
 
-    const notes = [];
-    if (!v.enabled) notes.push(this._t("Stimmerkennung ist aus. Oben aktivieren und speichern, um Stimmen einzulernen.", "Voice recognition is off. Turn it on above and save to enroll voices."));
-    if (v.error) notes.push(`${this._t("Modell-Fehler", "Model unavailable")}: ${v.error}`);
-    if ((v.pipelines_pending || []).length) notes.push(`${this._t("Pipelines noch nicht verknüpft", "Pipelines not yet linked")}: ${v.pipelines_pending.join(", ")}`);
-    if ((v.rooms_without_samples || []).length) notes.push(`${this._t("Zusätzliche Samples empfohlen für", "More samples recommended for")}: ${v.rooms_without_samples.join(", ")}`);
-
     return `<div class="cols">
-      ${settings}
+      ${this._sectionCard("voice")}
       <div class="card">
-        <h2>${this._t("Status & Satelliten", "Status & Satellites")}</h2>
+        <h2>${this._t("Stimmprofile", "Voice Profiles")}</h2>
         <div class="sub">${this._t(
-          "Beim Einlernen stellt der gewählte Satellit kurze Fragen — einfach in normaler Stimme antworten.",
-          "Enrolling makes the chosen satellite ask a few short questions — answer in your normal voice."
+          "Sprechererkennung für personalisierte Antworten und Sprecher-Zuordnung.",
+          "Speaker recognition for personalized responses and speaker attribution."
         )}</div>
-        ${notes.length
-          ? `<div class="list">${notes.map((n) => `<div class="item"><span class="chip a">!</span><div class="grow small">${esc(n)}</div></div>`).join("")}</div>`
-          : `<div class="chips"><span class="chip g">● ${this._t("Pipelines aktiv", "Pipelines linked")}</span><span class="chip v">${sats.length} ${this._t("Satelliten", "satellites")}</span></div>`}
+        ${v
+          ? people.length
+            ? `<div class="people">${personCards}</div>`
+            : `<div class="empty">${this._t("Keine Personen im Stimmprofil hinterlegt.", "No voice profiles configured.")}</div>`
+          : `<div class="loading">${this._t("Lade Stimmprofile…", "Loading voice profiles…")}</div>`}
       </div>
-      <div class="card wide"><h2>${this._t("Personen", "People")}</h2><div class="people">${people || `<div class="empty">${this._t("Keine Personen-Entitäten in Home Assistant", "No person entities in Home Assistant")}</div>`}</div></div>
     </div>`;
   }
 
-  // ── VIEW 6: MEMORY (AI Core + AI Plugin unified) ───────────────────────
+  // ── VIEW 6: MEMORY ─────────────────────────────────────────────────────
 
   _viewMemory() {
     const coreOn = this._coreEnabled();
-    const tabs = `
+    const subnav = `
       <div class="subtabs">
-        ${coreOn ? `
-          <button class="subtab ${this._memSub === "core_buffer" ? "on" : ""}" data-memsub="core_buffer">${this._t("AI Core · Kurzzeit-Buffer", "AI Core · Short-term Buffer")}</button>
-          <button class="subtab ${this._memSub === "core_diary" ? "on" : ""}" data-memsub="core_diary">${this._t("AI Core · Tagebuch (ChromaDB)", "AI Core · Diary (ChromaDB)")}</button>
-          <button class="subtab ${this._memSub === "core_graph" ? "on" : ""}" data-memsub="core_graph">${this._t("AI Core · Fakten-Graph (KùzuDB)", "AI Core · Knowledge Graph (KùzuDB)")}</button>
-        ` : ""}
-        <button class="subtab ${this._memSub === "plugin" ? "on" : ""}" data-memsub="plugin">${this._t("AI Plugin · Fakten, Tagebuch & Alarme", "AI Plugin · Facts, Diary & Alarms")}</button>
+        ${coreOn ? `<button class="subtab ${this._memSub === "core_buffer" ? "on" : ""}" data-memsub="core_buffer">${this._t("AI Core Kurzzeit-Buffer", "AI Core Short-Term Buffer")}</button>` : ""}
+        ${coreOn ? `<button class="subtab ${this._memSub === "core_diary" ? "on" : ""}" data-memsub="core_diary">${this._t("AI Core Tagebuch", "AI Core Diary")}</button>` : ""}
+        ${coreOn ? `<button class="subtab ${this._memSub === "core_graph" ? "on" : ""}" data-memsub="core_graph">${this._t("AI Core Wissensgraph", "AI Core Knowledge Graph")}</button>` : ""}
+        <button class="subtab ${this._memSub === "plugin" ? "on" : ""}" data-memsub="plugin">${this._t("Plugin-Gedächtnis & Einstellungen", "Plugin Memory & Settings")}</button>
       </div>`;
 
-    if (this._memSub === "plugin") {
-      return `${tabs}${this._viewPluginMemory()}`;
+    if (this._memSub === "plugin" || !coreOn) {
+      return `${subnav}${this._viewPluginMemory()}`;
     }
 
-    if (!this._coreStatus?.online) {
-      return `${tabs}<div class="card"><h2>AI Core offline</h2><div class="notice amber">${esc(this._coreStatus?.error || this._t("AI Core ist nicht erreichbar.", "AI Core is unreachable."))}</div></div>`;
-    }
+    const titles = {
+      core_buffer: this._t("AI Core Kurzzeit-Buffer (SQLite)", "AI Core Short-Term Buffer (SQLite)"),
+      core_diary: this._t("AI Core Langzeit-Tagebuch (ChromaDB / BM25)", "AI Core Long-Term Diary (ChromaDB / BM25)"),
+      core_graph: this._t("AI Core Wissensgraph (KùzuDB)", "AI Core Knowledge Graph (KùzuDB)"),
+    };
 
-    const countText =
-      this._coreMemData === null
-        ? this._t("Lade…", "Loading…")
-        : `${this._coreMemData.total || 0} ${this._t("Einträge", "entries")}`;
-
-    return `${tabs}
+    return `${subnav}
       <div class="card">
         <div class="row wrap" style="justify-content:space-between; margin-bottom:10px;">
-          <input id="cm-search" type="search" placeholder="${this._t("Durchsuchen…", "Search…")}" value="${esc(this._coreMemSearch)}" style="flex:1; min-width:200px;">
-          ${this._memSub === "core_buffer" ? `
-            <select id="cm-buf-filter" style="width:auto;">
-              <option value="all" ${this._coreBufFilter === "all" ? "selected" : ""}>${this._t("Alle Nachrichten", "All messages")}</option>
-              <option value="0" ${this._coreBufFilter === "0" ? "selected" : ""}>${this._t("Nur offene (🕒)", "Pending only (🕒)")}</option>
-              <option value="1" ${this._coreBufFilter === "1" ? "selected" : ""}>${this._t("Nur archivierte (✅)", "Archived only (✅)")}</option>
-            </select>` : ""}
-          <span class="chip" id="cm-count">${countText}</span>
-          <button class="btn ghost sm" data-act="cm-refresh">${this._t("Aktualisieren", "Refresh")}</button>
+          <h2 style="margin:0; flex:1;">${titles[this._memSub] || "AI Core Memory"}</h2>
+          ${this._memSub === "core_buffer"
+            ? `<select id="cm-buf-filter" style="width:auto;">
+                <option value="all" ${this._coreBufFilter === "all" ? "selected" : ""}>${this._t("Alle Nachrichten", "All messages")}</option>
+                <option value="0" ${this._coreBufFilter === "0" ? "selected" : ""}>${this._t("Offen (unarchiviert)", "Pending (unarchived)")}</option>
+                <option value="1" ${this._coreBufFilter === "1" ? "selected" : ""}>${this._t("Archiviert", "Archived")}</option>
+              </select>`
+            : ""}
+          <input id="cm-search" type="search" placeholder="${this._t("Durchsuchen…", "Search…")}" value="${esc(this._coreMemSearch)}" style="width:220px;">
+          <button class="btn ghost sm" data-act="core-mem-refresh">${this._t("Aktualisieren", "Refresh")}</button>
         </div>
-
-        ${this._memSub === "core_graph" ? `
-          <div class="row wrap" style="margin-bottom:10px;">
-            <input id="cm-g-subj" placeholder="${this._t("Subjekt (z. B. Alex)", "Subject (e.g. Alex)")}" style="flex:1; min-width:130px;">
-            <input id="cm-g-rel" placeholder="${this._t("Beziehung (z. B. MAG_MUSIK)", "Relationship (e.g. LIKES_MUSIC)")}" style="flex:1; min-width:150px;">
-            <input id="cm-g-obj" placeholder="${this._t("Objekt (z. B. Techno)", "Object (e.g. Techno)")}" style="flex:1; min-width:150px;">
-            <button class="btn sm" data-act="cm-g-add">${this._t("Fakt hinzufügen", "Add fact")}</button>
-          </div>` : ""}
-
-        <div id="cm-list" class="list scroll-list">${this._coreMemListHtml()}</div>
+        <div id="cm-list-slot">${this._coreMemListHtml()}</div>
       </div>`;
   }
 
   _coreMemListHtml() {
-    if (this._coreMemError) {
-      return `<div class="notice red">${this._t("Fehler beim Laden", "Failed to load")}: ${esc(this._coreMemError)}</div>`;
+    const isDe = this._isDe();
+    if (!this._coreStatus?.online) {
+      return `<div class="notice amber">${this._t("AI Core ist aktuell offline.", "AI Core is currently offline.")}</div>`;
     }
-    if (this._coreMemData === null) {
-      return `<div class="loading">${this._t("Lade Einträge…", "Loading entries…")}</div>`;
+    if (this._coreMemError) {
+      return `<div class="notice red">${esc(this._coreMemError)}</div>`;
+    }
+    if (!this._coreMemData) {
+      return `<div class="loading">${this._t("Lade Gedächtnisdaten…", "Loading memory data…")}</div>`;
     }
     const items = this._coreMemData.items || [];
-    if (!items.length) return `<div class="empty">${this._t("Keine Einträge gefunden.", "No entries found.")}</div>`;
+    if (!items.length) {
+      return `<div class="empty">${this._t("Keine Einträge gefunden.", "No entries found.")}</div>`;
+    }
 
     if (this._memSub === "core_buffer") {
-      return items
+      return `<div class="list scroll-list">${items
         .map(
-          (m) => `<div class="item"><div class="grow"><div class="t"><span class="chip ${m.archived ? "g" : "a"}">${m.archived ? this._t("✅ Archiviert", "✅ Archived") : this._t("🕒 Offen", "🕒 Pending")}</span><b style="color:var(--text);">${esc(m.speaker)}</b><span>#${esc(m.id)} · ${esc(m.timestamp || "")}</span></div><div class="msg">${esc(m.content)}</div></div><div class="row"><button class="btn ghost sm" data-act="cm-buf-tog" data-id="${esc(m.id)}">${m.archived ? this._t("Öffnen", "Reopen") : this._t("Archivieren", "Archive")}</button><button class="btn danger sm" data-act="cm-buf-del" data-id="${esc(m.id)}">${this._t("Löschen", "Delete")}</button></div></div>`
+          (m) => `<div class="item">
+            <div class="grow">
+              <div class="t">
+                <span class="chip v">${esc(m.speaker || m.role || "?")}</span>
+                <span>${esc(dateTime(m.timestamp || m.created_at) || ago(m.timestamp || m.created_at, isDe))}</span>
+                ${m.archived ? `<span class="chip g">${this._t("Archiviert", "Archived")}</span>` : `<span class="chip a">${this._t("Offen", "Pending")}</span>`}
+              </div>
+              <div class="msg">${esc(m.content || m.text || "")}</div>
+            </div>
+            ${m.id != null ? `<button class="x" data-act="core-buf-del" data-id="${esc(m.id)}" title="${this._t("Löschen", "Delete")}">×</button>` : ""}
+          </div>`
         )
-        .join("");
+        .join("")}</div>`;
     }
 
     if (this._memSub === "core_diary") {
-      return items
-        .map((d) => {
-          const docId = d.id != null ? String(d.id) : "";
-          const docText = d.document ?? d.text ?? "";
-          return `<div class="item"><div class="grow"><div class="t"><span>${esc(d.timestamp || this._t("ohne Zeitstempel", "no timestamp"))}</span>${docId ? `<span>· ID ${esc(docId.slice(0, 10))}</span>` : ""}</div><div class="msg">${esc(docText || this._t("(leerer Eintrag)", "(empty entry)"))}</div></div>${docId ? `<button class="btn danger sm" data-act="cm-diary-del" data-id="${esc(docId)}">${this._t("Löschen", "Delete")}</button>` : ""}</div>`;
-        })
-        .join("");
+      return `<div class="list scroll-list">${items
+        .map(
+          (d) => `<div class="item">
+            <div class="grow">
+              <div class="t">
+                <span class="chip">${esc(d.date || dateTime(d.timestamp) || d.id || "")}</span>
+                ${d.score != null ? `<span class="chip x">Score ${Number(d.score).toFixed(2)}</span>` : ""}
+              </div>
+              <div class="msg">${esc(d.summary || d.document || d.text || "")}</div>
+            </div>
+            ${d.id != null ? `<button class="x" data-act="core-diary-del" data-id="${esc(d.id)}" title="${this._t("Eintrag löschen", "Delete entry")}">×</button>` : ""}
+          </div>`
+        )
+        .join("")}</div>`;
     }
 
-    return items
-      .map(
-        (f) => `<div class="triplet"><div class="tflow"><span class="tnode">${esc(f.subject)}</span><span class="trel">${esc(f.relationship)}</span><span class="tnode">${esc(f.object)}</span></div><button class="btn danger sm" data-act="cm-g-del" data-subj="${esc(f.subject)}" data-rel="${esc(f.relationship)}" data-obj="${esc(f.object)}">${this._t("Löschen", "Delete")}</button></div>`
-      )
-      .join("");
+    if (this._memSub === "core_graph") {
+      return `<div class="list scroll-list">${items
+        .map(
+          (g) => `<div class="triplet">
+            <div class="tflow">
+              <span class="tnode">${esc(g.source || g.subject || "")}</span>
+              <span class="trel">${esc(g.relation || g.predicate || "")}</span>
+              <span class="tnode">${esc(g.target || g.object || "")}</span>
+            </div>
+            <button class="x" data-act="core-graph-del" data-src="${esc(g.source || g.subject || "")}" data-rel="${esc(g.relation || g.predicate || "")}" data-dst="${esc(g.target || g.object || "")}" title="${this._t("Fakt löschen", "Delete fact")}">×</button>
+          </div>`
+        )
+        .join("")}</div>`;
+    }
+
+    return "";
   }
 
   _renderCoreMemListOnly() {
-    const list = this.shadowRoot.getElementById("cm-list");
-    const cnt = this.shadowRoot.getElementById("cm-count");
-    if (cnt) {
-      cnt.textContent =
-        this._coreMemData === null
-          ? this._t("Lade…", "Loading…")
-          : `${this._coreMemData.total || 0} ${this._t("Einträge", "entries")}`;
-    }
-    if (list) list.innerHTML = this._coreMemListHtml();
+    const slot = this.shadowRoot?.getElementById("cm-list-slot");
+    if (slot) slot.innerHTML = this._coreMemListHtml();
   }
 
   _viewPluginMemory() {
     const isDe = this._isDe();
-    const settings = this._sectionCard("memory", {
-      title: this._t("AI Plugin Gedächtnis-Einstellungen", "AI Plugin Memory Settings"),
-    });
     const m = this._memory;
-    if (!m) return `<div class="cols">${settings}<div class="card"><div class="loading">${this._t("Lade Plugin-Gedächtnis…", "Loading plugin memory…")}</div></div></div>`;
+    const notes = m?.notes || [];
+    const byOwner = {};
+    for (const n of notes) {
+      const owner = n.owner || this._t("Allgemein", "General");
+      (byOwner[owner] ||= []).push(n);
+    }
 
-    const fe = this._factEdit;
-    const facts = (m.facts || [])
-      .filter((g) => g.facts.length)
-      .map(
-        (g) => `<div class="owner">${esc(g.owner)}</div><div class="list">${g.facts
-          .map((f, i) =>
-            fe && fe.key === g.key && fe.i === i
-              ? `<div class="item"><div class="grow"><textarea id="factedit" rows="2" style="min-height:60px">${esc(f)}</textarea><div class="row" style="margin-top:6px"><button class="btn sm" data-act="factsave" data-key="${esc(g.key)}" data-i="${i}" data-fact="${esc(f)}">${this._t("Speichern", "Save")}</button><button class="btn ghost sm" data-act="factcancel">${this._t("Abbrechen", "Cancel")}</button></div></div></div>`
-              : `<div class="item"><div class="grow msg">${esc(f)}</div><button class="x edit" title="${this._t("Bearbeiten", "Edit")}" data-act="factedit" data-key="${esc(g.key)}" data-i="${i}">✎</button><button class="x" title="${this._t("Vergessen", "Forget")}" data-act="forget" data-key="${esc(g.key)}" data-i="${i}" data-fact="${esc(f)}">×</button></div>`
+    const listHtml = notes.length
+      ? Object.entries(byOwner)
+          .map(
+            ([owner, arr]) => `<div class="owner">${esc(owner)} (${arr.length})</div>
+              <div class="list">${arr
+                .map(
+                  (n) => `<div class="item">
+                    <div class="grow">
+                      <div class="t"><span>${esc(dateTime(n.created_at || n.time) || ago(n.created_at || n.time, isDe))}</span></div>
+                      <div class="msg">${esc(n.text || n.content || "")}</div>
+                    </div>
+                    <button class="x" data-act="mem-forget" data-id="${esc(n.id)}" title="${this._t("Vergessen", "Forget")}">×</button>
+                  </div>`
+                )
+                .join("")}</div>`
           )
-          .join("")}</div>`
-      )
-      .join("");
-
-    const owners = m.owners || [];
-    const add = owners.length
-      ? `<div class="addfact">
-          <select id="factowner">${owners.map((o) => `<option value="${esc(o.key)}">${esc(o.owner)}</option>`).join("")}</select>
-          <input id="factnew" placeholder="${this._t("Neuer Fakt, z. B. trinkt Kaffee schwarz", "New fact, e.g. prefers tea over coffee")}">
-          <button class="btn sm" data-act="factadd">${this._t("Hinzufügen", "Add")}</button>
-        </div>`
-      : "";
-
-    const de = this._diaryEdit;
-    const diary = (m.diary || [])
-      .map((n) =>
-        de === n.id
-          ? `<div class="item"><div class="grow"><div class="t">${esc(when(n.time, isDe))} · ${esc(n.owner)}</div><textarea id="diaryedit" rows="3" style="min-height:70px">${esc(n.text)}</textarea><div class="row" style="margin-top:6px"><button class="btn sm" data-act="diarysave" data-id="${esc(n.id)}" data-text="${esc(n.text)}">${this._t("Speichern", "Save")}</button><button class="btn ghost sm" data-act="diarycancel">${this._t("Abbrechen", "Cancel")}</button></div></div></div>`
-          : `<div class="item"><div class="grow"><div class="t">${esc(when(n.time, isDe))} · ${esc(n.owner)}</div><div class="msg">${esc(n.text)}</div></div><button class="x edit" title="${this._t("Bearbeiten", "Edit")}" data-act="diaryedit" data-id="${esc(n.id)}">✎</button><button class="x" title="${this._t("Löschen", "Delete")}" data-act="diarydel" data-id="${esc(n.id)}">×</button></div>`
-      )
-      .join("");
-
-    const jobs = (m.scheduled || [])
-      .map(
-        (j) => `<div class="item"><span class="chip ${j.kind === "alarm" ? "m" : j.kind === "command" ? "v" : ""}">${esc(j.kind)}</span><div class="grow"><div class="t">${esc(when(j.due, isDe))}${j.repeat ? ` · ${esc(j.repeat)}` : ""}${j.device ? ` · ${esc(j.device)}` : ""}${j.person ? ` · ${esc(j.person)}` : ""}</div><div class="msg">${esc(j.text || "")}</div></div><button class="x" title="${this._t("Abbrechen", "Cancel")}" data-act="jobdel" data-id="${esc(j.id)}">×</button></div>`
-      )
-      .join("");
+          .join("")
+      : `<div class="empty">${this._t("Noch keine Plugin-Notizen gespeichert.", "No plugin notes saved yet.")}</div>`;
 
     return `<div class="cols">
-      ${settings}
+      ${this._sectionCard("memory")}
       <div class="card">
-        <h2>${this._t("Gespeicherte Fakten (AI Plugin)", "Saved Facts (AI Plugin)")}</h2>
-        <div class="sub">${m.memory_on ? this._t("Fakten pro Person.", "Saved facts per person.") : this._t("Langzeitgedächtnis ist im Plugin ausgeschaltet (ideal wenn AI Core das Gedächtnis übernimmt).", "Plugin memory is off (ideal when AI Core manages memory).")}</div>
-        ${facts || `<div class="empty">${this._t("Keine Fakten gespeichert", "Nothing saved")}</div>`}${add}
-      </div>
-      <div class="card">
-        <h2>${this._t("Geplante Alarme & Erinnerungen", "Scheduled Alarms & Reminders")}</h2>
-        <div class="list">${jobs || `<div class="empty">${this._t("Nichts geplant", "Nothing scheduled")}</div>`}</div>
-      </div>
-      <div class="card wide">
-        <h2>${this._t("Plugin-Tagebuch", "Plugin Diary")}</h2>
-        <div class="list">${diary || `<div class="empty">${this._t("Keine Einträge", "No notes")}</div>`}</div>
+        <h2>${this._t("Plugin-Notizen & Fakten", "Plugin Notes & Facts")}</h2>
+        <div class="sub">${this._t(
+          "Lokale Notizen, die das AI Plugin direkt in Home Assistant speichert.",
+          "Local notes stored directly by AI Plugin inside Home Assistant."
+        )}</div>
+        <div class="scroll-list">${m ? listHtml : `<div class="loading">${this._t("Lade Notizen…", "Loading notes…")}</div>`}</div>
+        <div class="addfact">
+          <input id="mem-new-owner" placeholder="${this._t("Person / Bereich", "Person / Scope")}">
+          <input id="mem-new-text" placeholder="${this._t("Neuen Fakt oder Notiz merken…", "Remember new fact or note…")}">
+          <button class="btn sm" data-act="mem-add">${this._t("Merken", "Add")}</button>
+        </div>
       </div>
     </div>`;
   }
@@ -3117,246 +3199,756 @@ class AIStudioPanel extends HTMLElement {
   // ── VIEW 7: TOOLS & MCP ────────────────────────────────────────────────
 
   _viewTools() {
-    const mcp = this._mcp;
-    let servers = `<div class="loading">${this._t("Lade MCP-Server…", "Probing MCP servers…")}</div>`;
-    if (mcp && this._mcpEdit) {
-      const rows = this._mcpEdit
-        .map((s, pos) => {
-          const st = s.status || { state: "new", tools: 0 };
-          const stCls = { connected: "g", builtin: "v", connecting: "a", reconnecting: "a", new: "x" }[st.state] || "r";
-          const stText =
-            st.state === "builtin"
-              ? this._t("eingebaut", "built in")
-              : st.state === "connected"
-              ? `${this._t("verbunden", "linked")} · ${st.tools} ${st.tools === 1 ? "tool" : "tools"}`
-              : st.state;
-          const head = `<div class="top">
-            <span class="chip ${s.transport === "stdio" ? "v" : ""}">${esc(s.transport)}</span>
-            <div class="grow">${esc(s.transport === "stdio" ? [s.command, ...(s.args || [])].join(" ") : s.url)}</div>
-            <span class="chip ${stCls}">${esc(stText)}</span>
-            <button class="x" title="${this._t("Entfernen", "Remove")}" data-act="mcprm" data-pos="${pos}">×</button>
-          </div>`;
-          const own = s.own_ha
-            ? `<div class="small">${this._t("Home Assistants eigene Tools sind bereits eingebaut — dieser Server wird übersprungen.", "Home Assistant's own tools are built in — this server is skipped.")}</div>`
-            : "";
-          if (s.transport === "stdio") {
-            return `<div class="server">${head}${own}
-              <div class="row"><input data-mcp="${pos}" data-mf="command" value="${esc(s.command)}" placeholder="${this._t("Befehl", "command")}"><input data-mcp="${pos}" data-mf="args" value="${esc((s.args || []).join(" "))}" placeholder="${this._t("Argumente", "arguments")}"></div>
-              ${(s.env || []).map((e, j) => `<div class="envrow"><input data-mcp="${pos}" data-env="${j}" data-ef="name" value="${esc(e.name)}" placeholder="ENV_NAME"><input type="password" autocomplete="new-password" data-mcp="${pos}" data-env="${j}" data-ef="value" value="${esc(e.value || "")}" placeholder="${e.is_set ? this._t("•••• gespeichert", "•••• stored") : this._t("Wert", "value")}"><button class="x" data-act="envrm" data-pos="${pos}" data-j="${j}">×</button></div>`).join("")}
-              <div><button class="btn ghost sm" data-act="envadd" data-pos="${pos}">+ ${this._t("Variable", "Variable")}</button></div></div>`;
-          }
-          return `<div class="server">${head}${own}
-            <div class="row"><input type="url" data-mcp="${pos}" data-mf="url" value="${esc(s.url)}" placeholder="https://…/mcp"><input type="password" autocomplete="new-password" data-mcp="${pos}" data-mf="token" value="${esc(s.token || "")}" placeholder="${s.token_set ? this._t("•••• Token gespeichert", "•••• token stored") : this._t("Bearer-Token (optional)", "bearer token (optional)")}"></div></div>`;
-        })
-        .join("");
-
-      const presets = (mcp.presets || []).map((p) => `<option value="${esc(p.key)}">${esc(p.label)}</option>`).join("");
-      const preset = this._presetPick ? (mcp.presets || []).find((p) => p.key === this._presetPick) : null;
-      servers = `<div class="list" style="gap:10px;">${rows || `<div class="empty">${this._t("Keine MCP-Server konfiguriert", "No MCP servers configured")}</div>`}</div>
-        <div class="row wrap" style="margin-top:12px;">
-          <select data-act="presetpick" style="flex:1 1 260px;"><option value="">+ ${this._t("Beliebten MCP-Server hinzufügen…", "Add a popular MCP server…")}</option>${presets}</select>
-          <button class="btn ghost sm" data-act="mcpadd" data-t="http">+ HTTP</button>
-          <button class="btn ghost sm" data-act="mcpadd" data-t="stdio">+ stdio</button>
-        </div>
-        ${preset && preset.needs_value ? `<div class="row" style="margin-top:10px;"><input id="presetval" placeholder="${esc(preset.placeholder || preset.value_label || "")}"><button class="btn sm" data-act="presetadd">${this._t("Hinzufügen", "Add")}</button></div>` : ""}
-        ${this._mcpErrors?.length ? `<div class="list" style="margin-top:10px;">${this._mcpErrors.map((e) => `<div class="item"><span class="chip r">✕</span><div class="grow small">Server ${e.index + 1}: ${esc(e.field)} — ${esc(e.error.replace(/_/g, " "))}</div></div>`).join("")}</div>` : ""}`;
-    }
+    const servers = this._mcpEdit || [];
+    const presets = this._mcp?.presets || [];
+    const srvCards = servers
+      .map((srv, idx) => {
+        const st = (this._mcp?.servers || [])[idx] || {};
+        const envs = Object.entries(srv.env || {});
+        return `<div class="server">
+          <div class="top">
+            <span class="dot ${srv.enabled === false ? "" : st.connected ? "ok" : "warn"}"></span>
+            <div class="grow"><b>${esc(srv.name || `Server ${idx + 1}`)}</b> ${st.tools_count != null ? `<span class="small">(${st.tools_count} tools)</span>` : ""}</div>
+            <label class="switch"><input type="checkbox" data-mcp-idx="${idx}" data-mcp-k="enabled" ${srv.enabled !== false ? "checked" : ""}><i></i></label>
+            <button class="x" data-act="mcp-del" data-idx="${idx}" title="${this._t("Server entfernen", "Remove server")}">×</button>
+          </div>
+          <div class="form-grid">
+            <div class="fg"><label>Name</label><input data-mcp-idx="${idx}" data-mcp-k="name" value="${esc(srv.name || "")}"></div>
+            <div class="fg">
+              <label>Transport</label>
+              <select data-mcp-idx="${idx}" data-mcp-k="transport">
+                <option value="stdio" ${(srv.transport || "stdio") === "stdio" ? "selected" : ""}>stdio</option>
+                <option value="sse" ${srv.transport === "sse" ? "selected" : ""}>sse</option>
+                <option value="streamable_http" ${srv.transport === "streamable_http" ? "selected" : ""}>streamable_http</option>
+              </select>
+            </div>
+            ${(srv.transport || "stdio") === "stdio"
+              ? `<div class="fg"><label>Command</label><input class="mono" data-mcp-idx="${idx}" data-mcp-k="command" value="${esc(srv.command || "")}"></div>
+                 <div class="fg"><label>Args</label><input class="mono" data-mcp-idx="${idx}" data-mcp-k="args" value="${esc(Array.isArray(srv.args) ? srv.args.join(" ") : srv.args || "")}"></div>`
+              : `<div class="fg full"><label>URL</label><input class="mono" data-mcp-idx="${idx}" data-mcp-k="url" value="${esc(srv.url || "")}"></div>`}
+          </div>
+          ${envs.length
+            ? `<div class="list">${envs
+                .map(
+                  ([ek, ev]) => `<div class="envrow">
+                    <input class="mono" value="${esc(ek)}" readonly>
+                    <input class="mono" data-mcp-idx="${idx}" data-mcp-env="${esc(ek)}" value="${esc(ev)}">
+                    <button class="x" data-act="mcp-env-del" data-idx="${idx}" data-ek="${esc(ek)}">×</button>
+                  </div>`
+                )
+                .join("")}</div>`
+            : ""}
+          <div class="row wrap">
+            <button class="btn ghost sm" data-act="mcp-env-add" data-idx="${idx}">+ Env</button>
+            <button class="btn ghost sm" data-act="mcp-test" data-idx="${idx}">${this._t("Verbindung testen", "Test server")}</button>
+          </div>
+        </div>`;
+      })
+      .join("");
 
     return `<div class="cols">
-      ${this._sectionCard("tools", { title: this._t("Eingebaute Tools & To-Do-Injektor", "Built-in features & To-do injector") })}
-      ${this._sectionCard("web_search", { title: this._t("Websuche", "Web search") })}
-      ${this._sectionCard("admin_mcp", { title: this._t("Admin-MCP Zugriffsschutz", "Admin-MCP access control"), wide: true })}
+      ${this._sectionCard("tools")}
+      ${this._sectionCard("web_search")}
+      ${this._settings?.admin_mcp ? this._sectionCard("admin_mcp") : ""}
       <div class="card wide">
-        <h2>${this._t("MCP-Server", "MCP servers")}</h2>
-        <div class="sub">${mcp ? `${esc(mcp.builtin_tools)} ${this._t("Home-Assistant-Tools sind direkt eingebaut.", "Home Assistant tools are built in.")} ` : ""}${this._t("Weitere Tool-Server per HTTP oder stdio.", "Additional external tool servers via HTTP or stdio.")}</div>
-        ${servers}
+        <div class="row wrap" style="justify-content:space-between; margin-bottom:10px;">
+          <h2 style="margin:0; flex:1;">MCP-Server (Model Context Protocol)</h2>
+          ${presets.map((p) => `<button class="btn ghost sm" data-act="mcp-preset" data-preset="${esc(p.id || p.name)}">+ ${esc(p.name || p.id)}</button>`).join("")}
+          <button class="btn sm" data-act="mcp-add">+ ${this._t("Eigener MCP-Server", "Custom MCP Server")}</button>
+        </div>
+        ${servers.length
+          ? `<div class="cols">${srvCards}</div>`
+          : `<div class="empty">${this._t("Keine externen MCP-Server konfiguriert.", "No external MCP servers configured.")}</div>`}
       </div>
     </div>`;
   }
 
-  // ── Generic HA Form Renderer ───────────────────────────────────────────
+  // ── DYNAMIC SCHEMA FORM RENDERER ───────────────────────────────────────
 
-  _fieldLabel(section, name) {
-    const sec = this._settings && this._settings[section];
-    const f = sec && sec.fields.find((x) => x.name === name);
-    return (f && f.label) || name;
+  _val(secId, key) {
+    if (this._edits[secId] && key in this._edits[secId]) {
+      return this._edits[secId][key];
+    }
+    return this._settings?.[secId]?.values?.[key];
   }
 
-  _sectionCard(sid, opts = {}) {
-    const sec = this._settings?.[sid];
+  _fieldLabel(secId, key) {
+    const f = this._settings?.[secId]?.fields?.find((x) => x.key === key);
+    return f?.label || key;
+  }
+
+  _sectionCard(secId, opts = {}) {
+    const sec = this._settings?.[secId];
     if (!sec) return "";
-    const fields = sec.fields || [];
-    if (!fields.length) return "";
+    const title = opts.title || sec.title || secId;
+    const sub = opts.sub !== undefined ? opts.sub : sec.description || "";
+    const fields = (sec.fields || []).map((f) => this._field(secId, f)).join("");
     return `<div class="card ${opts.wide ? "wide" : ""}">
-      <h2>${esc(opts.title || sec.title || sid)}</h2>
-      ${opts.sub !== undefined ? (opts.sub ? `<div class="sub">${esc(opts.sub)}</div>` : "") : sec.description ? `<div class="sub">${esc(sec.description)}</div>` : ""}
-      <div class="fields">${fields.map((f) => this._field(sid, f)).join("")}</div>
+      <h2>${esc(title)}</h2>
+      ${sub ? `<div class="sub">${esc(sub)}</div>` : ""}
+      <div class="fields">${fields}</div>
       ${opts.after || ""}
     </div>`;
   }
 
-  _value(sid, name) {
-    const e = this._edits[sid];
-    if (e && name in e) return e[name];
-    const sec = this._settings?.[sid];
-    return sec ? sec.values[name] : undefined;
-  }
-
-  _field(sid, f) {
-    const v = this._value(sid, f.name);
-    const dirty = this._edits[sid] && f.name in this._edits[sid];
-    const err = this._errors[sid] && this._errors[sid][f.name];
+  _field(secId, f) {
+    const key = f.key;
+    const val = this._val(secId, key);
+    const dirty = Boolean(this._edits[secId] && key in this._edits[secId]);
+    const err = this._errors[`${secId}.${key}`] || this._errors[key] || "";
     const sel = f.selector || {};
-    const key = Object.keys(sel)[0] || f.type;
-    const conf = sel[key] || {};
-    const data = `data-s="${esc(sid)}" data-f="${esc(f.name)}"`;
-    let control = "";
-    let stack = false;
+    const attrs = `data-sec="${esc(secId)}" data-key="${esc(key)}"`;
 
-    if (key === "boolean") {
-      control = `<label class="switch"><input type="checkbox" ${data} data-k="bool" ${v ? "checked" : ""}><i></i></label>`;
-    } else if (key === "number") {
-      const min = conf.min ?? 0, max = conf.max ?? 100, step = conf.step ?? 1;
-      const unit = conf.unit_of_measurement ? `<span class="unit">${esc(conf.unit_of_measurement)}</span>` : "";
-      const val = v === undefined || v === null ? "" : v;
-      const range =
-        conf.mode === "slider" || max - min <= 10
-          ? `<input type="range" ${data} data-k="num" min="${min}" max="${max}" step="${step}" value="${esc(val === "" ? min : val)}">`
-          : "";
-      control = `<div class="row">${range}<input class="num" type="number" ${data} data-k="num" min="${min}" max="${max}" step="${step}" value="${esc(val)}" placeholder="auto">${unit}</div>`;
-    } else if (key === "template" || (key === "text" && conf.multiline)) {
-      control = `<textarea ${data} data-k="text" spellcheck="false">${esc(v ?? "")}</textarea>`;
-      stack = true;
-    } else if (key === "select") {
-      const options = (conf.options || []).map((o) => (typeof o === "string" ? { value: o, label: o } : o));
-      control = `<select ${data} data-k="text">${options
-        .map((o) => `<option value="${esc(o.value)}" ${String(o.value) === String(v) ? "selected" : ""}>${esc(o.label)}</option>`)
-        .join("")}</select>`;
-    } else if (key === "device") {
-      control = this._devicePicker(sid, f, v, data);
-      stack = true;
-    } else if (key === "entity") {
-      const domains = [].concat((conf.filter && conf.filter[0] && conf.filter[0].domain) || conf.domain || []);
-      const ids = Object.keys(this._hass.states)
-        .filter((id) => !domains.length || domains.includes(id.split(".")[0]))
-        .sort();
-      control = `<select ${data} data-k="text"><option value="">— ${this._t("keine", "none")} —</option>${ids
-        .map((id) => `<option value="${esc(id)}" ${id === v ? "selected" : ""}>${esc((this._hass.states[id].attributes || {}).friendly_name || id)} · ${esc(id)}</option>`)
-        .join("")}</select>`;
-    } else {
-      const type = conf.type === "password" || f.secret ? "password" : conf.type === "url" ? "url" : "text";
-      if (f.secret) {
-        const ph = f.is_set
-          ? this._t("•••••••• gespeichert — tippen zum Ersetzen", "•••••••• stored — type to replace")
-          : this._t("nicht gesetzt", "not set");
-        control = `<div class="row"><input type="password" autocomplete="new-password" ${data} data-k="text" value="${dirty ? esc(v) : ""}" placeholder="${esc(dirty && v === "" ? this._t("wird entfernt", "will be removed") : ph)}">
-          ${f.is_set ? `<button class="btn ghost sm" data-act="clearsecret" ${data}>${this._t("Leeren", "Clear")}</button>` : ""}</div>`;
-      } else {
-        const isModel = sid === "provider" && f.name === "model";
-        control = `<div class="combo"><div class="row"><input type="${type}" ${data} data-k="text" value="${esc(v ?? "")}" spellcheck="false">
-          ${isModel ? `<button class="btn ghost sm" data-act="modellist" title="${this._t("Modelle abrufen", "Fetch models")}">${this._modelOpen ? "▴" : "▾"}</button>` : ""}</div>
-          ${isModel && this._modelOpen ? this._modelMenu(v) : ""}</div>`;
-      }
+    if (sel.boolean !== undefined || typeof val === "boolean") {
+      return `<div class="field bool ${dirty ? "dirty" : ""}">
+        <label>${esc(f.label || key)}</label>
+        <label class="switch"><input type="checkbox" ${attrs} ${val ? "checked" : ""}><i></i></label>
+        ${f.help ? `<div class="help">${esc(f.help)}</div>` : ""}
+        ${err ? `<div class="err">${esc(err)}</div>` : ""}
+      </div>`;
     }
 
-    return `<div class="field ${stack ? "stack" : ""} ${key === "boolean" ? "bool" : ""} ${dirty ? "dirty" : ""}">
-      <label>${esc(f.label)}</label>${control}
+    if (sel.select) {
+      const options = (sel.select.options || []).map((o) =>
+        typeof o === "string" ? { value: o, label: o } : o
+      );
+      return `<div class="field ${dirty ? "dirty" : ""}">
+        <label>${esc(f.label || key)}</label>
+        <select ${attrs}>
+          ${options.map((o) => `<option value="${esc(o.value)}" ${String(o.value) === String(val ?? "") ? "selected" : ""}>${esc(o.label)}</option>`).join("")}
+        </select>
+        ${f.help ? `<div class="help">${esc(f.help)}</div>` : ""}
+        ${err ? `<div class="err">${esc(err)}</div>` : ""}
+      </div>`;
+    }
+
+    if (sel.number) {
+      const n = sel.number;
+      const hasRange = n.min != null && n.max != null && n.mode !== "box";
+      return `<div class="field ${dirty ? "dirty" : ""}">
+        <label>${esc(f.label || key)}</label>
+        <div class="row">
+          ${hasRange ? `<input type="range" ${attrs} min="${n.min}" max="${n.max}" step="${n.step || 1}" value="${esc(val ?? n.min)}">` : ""}
+          <input class="num" type="number" ${attrs} ${n.min != null ? `min="${n.min}"` : ""} ${n.max != null ? `max="${n.max}"` : ""} step="${n.step || "any"}" value="${esc(val ?? "")}">
+          ${n.unit_of_measurement ? `<span class="unit">${esc(n.unit_of_measurement)}</span>` : ""}
+        </div>
+        ${f.help ? `<div class="help">${esc(f.help)}</div>` : ""}
+        ${err ? `<div class="err">${esc(err)}</div>` : ""}
+      </div>`;
+    }
+
+    if (sel.template !== undefined || sel.text?.multiline || f.multiline) {
+      return `<div class="field stack ${dirty ? "dirty" : ""}">
+        <label>${esc(f.label || key)}</label>
+        <textarea ${attrs}>${esc(val ?? "")}</textarea>
+        ${f.help ? `<div class="help">${esc(f.help)}</div>` : ""}
+        ${err ? `<div class="err">${esc(err)}</div>` : ""}
+      </div>`;
+    }
+
+    const isSecret = sel.text?.type === "password" || f.secret || /key|token|password|secret/i.test(key);
+    if (key === "model" && Array.isArray(this._models) && this._models.length) {
+      return `<div class="field ${dirty ? "dirty" : ""}">
+        <label>${esc(f.label || key)}</label>
+        <div class="row">
+          <input list="dl-models-${esc(secId)}" ${attrs} class="mono" value="${esc(val ?? "")}">
+          <datalist id="dl-models-${esc(secId)}">${this._models.map((m) => `<option value="${esc(m)}">`).join("")}</datalist>
+          <button type="button" class="btn ghost sm" data-act="models-scan" title="${this._t("Modelle abrufen", "Fetch models")}">↻</button>
+        </div>
+        ${f.help ? `<div class="help">${esc(f.help)}</div>` : ""}
+        ${err ? `<div class="err">${esc(err)}</div>` : ""}
+      </div>`;
+    }
+
+    const displayVal = Array.isArray(val) ? val.join(", ") : val ?? "";
+    return `<div class="field ${dirty ? "dirty" : ""}">
+      <label>${esc(f.label || key)}</label>
+      <div class="row">
+        <input type="${isSecret ? "password" : "text"}" ${attrs} class="${isSecret || /url|host|model|prefix/i.test(key) ? "mono" : ""}" value="${esc(displayVal)}" placeholder="${isSecret ? "••••••••" : ""}">
+        ${key === "model" ? `<button type="button" class="btn ghost sm" data-act="models-scan" title="${this._t("Modelle abrufen", "Fetch models")}">↻</button>` : ""}
+      </div>
       ${f.help ? `<div class="help">${esc(f.help)}</div>` : ""}
-      ${err ? `<div class="err">✕ ${esc(err)}</div>` : ""}
+      ${err ? `<div class="err">${esc(err)}</div>` : ""}
     </div>`;
   }
 
-  _modelMenu(current) {
-    if (this._modelsError) return `<div class="menu-list"><div class="small" style="color:var(--red);padding:8px">${esc(this._modelsError)}</div></div>`;
-    if (!this._models) return `<div class="menu-list"><div class="small" style="padding:8px">${this._t("Lese Modelle…", "Reading models…")}</div></div>`;
-    return `<div class="menu-list">${this._models
-      .map((m) => `<button data-act="pickmodel" data-m="${esc(m)}" class="${m === current ? "on" : ""}">${esc(m)}</button>`)
-      .join("")}<button data-act="scan" class="rescan">↻ ${this._t("Liste neu einlesen", "Refresh list")}</button></div>`;
+  _mcpDirty() {
+    if (!this._mcp || !this._mcpEdit) return false;
+    return JSON.stringify(this._mcp.servers) !== JSON.stringify(this._mcpEdit);
   }
 
-  _devicePicker(sid, _f, v, data) {
-    const chosen = new Set(Array.isArray(v) ? v : []);
-    const devices = this._hass.devices || {};
-    const entities = this._hass.entities || {};
-    const sat = new Set(Object.values(entities).filter((e) => e.entity_id.startsWith("assist_satellite.")).map((e) => e.device_id));
-    const ids = Object.keys(devices)
-      .filter((id) => sat.has(id) || chosen.has(id))
-      .sort((a, b) => String(devices[a].name_by_user || devices[a].name).localeCompare(String(devices[b].name_by_user || devices[b].name)));
-    if (!ids.length) return `<div class="small">${this._t("Keine Sprachsatelliten gefunden.", "No voice satellites found.")}</div>`;
-    return `<div class="chips">${ids
-      .map((id) => {
-        const d = devices[id] || {};
-        const on = chosen.has(id);
-        return `<button class="chip dev ${on ? "" : "off"}" data-act="devtoggle" ${data} data-id="${esc(id)}">${on ? "◉" : "○"} ${esc(d.name_by_user || d.name || id)}</button>`;
-      })
-      .join("")}</div>`;
-  }
+  // ── EVENTS ─────────────────────────────────────────────────────────────
 
-  // ── Events ─────────────────────────────────────────────────────────────
-
-  _onKeyDown(e) {
-    if (e.target.id === "rename-input") {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        this._submitRenameModal();
-      } else if (e.key === "Escape") {
-        e.preventDefault();
-        this._closeRenameModal();
+  async _onClick(e) {
+    const tabBtn = e.target.closest("[data-tab]");
+    if (tabBtn) {
+      const t = tabBtn.dataset.tab;
+      if (TABS.some((x) => x.id === t)) {
+        this._tab = t;
+        if (this._agentMode) {
+          this._agentMode = false;
+          this.removeAttribute("agent-mode");
+        }
+        try {
+          localStorage.setItem("ai_studio_panel_tab", t);
+        } catch (_e) {
+          /* ignore */
+        }
+        this._render();
+        this._loadTabData();
       }
       return;
     }
-    if (e.target.id === "ag-input" && e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      this._sendAgentMessage();
+
+    const coreSubBtn = e.target.closest("[data-coresub]");
+    if (coreSubBtn) {
+      this._coreSub = coreSubBtn.dataset.coresub;
+      this._renderMain();
+      this._loadCoreDetails();
+      return;
+    }
+
+    const memSubBtn = e.target.closest("[data-memsub]");
+    if (memSubBtn) {
+      this._memSub = memSubBtn.dataset.memsub;
+      this._renderMain();
+      this._loadTabData();
+      return;
+    }
+
+    const actEl = e.target.closest("[data-act]");
+    if (!actEl) return;
+    const act = actEl.dataset.act;
+
+    if (act === "menu") {
+      this.dispatchEvent(new CustomEvent("hass-toggle-menu", { bubbles: true, composed: true }));
+      return;
+    }
+    if (act === "toggle-theme") {
+      this._applyTheme(this._theme === "home_assistant" ? "ai_studio" : "home_assistant", true);
+      return;
+    }
+    if (act === "toggle-agent") {
+      if (this._agentMode) this._closeAgentMode();
+      else this._openAgentMode();
+      return;
+    }
+    if (act === "confirm-yes") return this._closeConfirm(true);
+    if (act === "confirm-no") return this._closeConfirm(false);
+    if (act === "rename-cancel") return this._closeRenameModal();
+    if (act === "rename-save") return this._submitRenameModal();
+    if (act === "ag-settings") return this._openAgentSettingsModal();
+    if (act === "ag-settings-cancel") return this._closeAgentSettingsModal();
+    if (act === "ag-settings-save") return this._submitAgentSettingsModal();
+
+    // Agent actions
+    if (act === "ag-new") return this._newAgentChat();
+    if (act === "ag-side") {
+      this._agentSideOpen = !this._agentSideOpen;
+      this._renderMain();
+      return;
+    }
+    if (act === "ag-select") return this._selectAgentChat(actEl.dataset.id);
+    if (act === "ag-rename") {
+      e.stopPropagation();
+      return this._openRenameModal(actEl.dataset.id);
+    }
+    if (act === "ag-del") {
+      e.stopPropagation();
+      return this._deleteAgentChat(actEl.dataset.id);
+    }
+    if (act === "ag-img-pick") {
+      this.shadowRoot.getElementById("ag-file")?.click();
+      return;
+    }
+    if (act === "ag-img-rm") {
+      this._agentPendingImgs.splice(Number(actEl.dataset.i), 1);
+      this._renderPendingAttachmentsOnly();
+      return;
+    }
+    if (act === "ag-file-rm") {
+      this._agentPendingFiles.splice(Number(actEl.dataset.i), 1);
+      this._renderPendingAttachmentsOnly();
+      return;
+    }
+    if (act === "ag-send") return this._sendAgentMessage();
+    if (act === "ag-stop") {
+      this._stopAgentStream();
+      this._renderMain();
+      return;
+    }
+    if (act === "copy-code") {
+      const code = this._codeBlocks[Number(actEl.dataset.idx)] || "";
+      const ok = await this._copyText(code);
+      this._toast(ok ? this._t("Code kopiert.", "Code copied.") : this._t("Kopieren fehlgeschlagen.", "Copy failed."), !ok);
+      return;
+    }
+
+    // Studio & Settings actions
+    if (act === "recheck") {
+      await Promise.all([this._loadStatus(), this._loadCoreStatus()]);
+      this._render();
+      return;
+    }
+    if (act === "reload") {
+      this._busy = true;
+      this._renderMain();
+      try {
+        await this._hass.callService("homeassistant", "reload_config_entry", { entry_id: this._entryId });
+        await this._loadAll();
+        this._toast(this._t("Integration neu geladen.", "Integration reloaded."));
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      } finally {
+        this._busy = false;
+        this._renderMain();
+      }
+      return;
+    }
+    if (act === "discard") {
+      this._edits = {};
+      this._errors = {};
+      if (this._mcp) this._mcpEdit = JSON.parse(JSON.stringify(this._mcp.servers));
+      this._render();
+      return;
+    }
+    if (act === "saveall") {
+      this._busy = true;
+      this._errors = {};
+      this._renderSaveBar();
+      try {
+        if (Object.keys(this._edits).some((k) => Object.keys(this._edits[k]).length)) {
+          const res = await this._ws("ai_plugin/settings/save", { edits: this._edits });
+          if (res?.errors && Object.keys(res.errors).length) {
+            this._errors = res.errors;
+            this._toast(this._t("Bitte Eingaben prüfen.", "Please check highlighted fields."), true);
+            this._busy = false;
+            this._render();
+            return;
+          }
+          this._edits = {};
+        }
+        if (this._mcpDirty()) {
+          await this._ws("ai_plugin/mcp/save", { servers: this._mcpEdit });
+          this._mcp = await this._ws("ai_plugin/mcp");
+          this._mcpEdit = JSON.parse(JSON.stringify(this._mcp.servers));
+        }
+        await this._loadAll();
+        this._toast(this._t("Einstellungen gespeichert.", "Settings saved."));
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      } finally {
+        this._busy = false;
+        this._render();
+      }
+      return;
+    }
+    if (act === "models-scan") {
+      try {
+        const r = await this._ws("ai_plugin/models");
+        this._models = r.models || [];
+        this._renderMain();
+        this._toast(this._t(`${this._models.length} Modelle gefunden.`, `Found ${this._models.length} models.`));
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+      return;
+    }
+
+    // AI Core actions
+    if (act === "core-test") {
+      try {
+        const r = await this._ws("ai_plugin/core/test");
+        this._coreTestResult = { ok: Boolean(r.ok), msg: r.message || (r.ok ? "OK" : "Fehler") };
+        await this._loadCoreStatus();
+        this._render();
+      } catch (err) {
+        this._coreTestResult = { ok: false, msg: err.message || String(err) };
+        this._renderMain();
+      }
+      return;
+    }
+    if (act === "core-wol") {
+      try {
+        await this._ws("ai_plugin/core/wol");
+        this._toast(this._t("Wake-on-LAN Paket gesendet.", "Wake-on-LAN packet sent."));
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+      return;
+    }
+    if (act === "core-load" || act === "core-unload") {
+      try {
+        await this._ws(`ai_plugin/core/ollama/${act === "core-load" ? "load" : "unload"}`);
+        await this._loadCoreStatus();
+        this._render();
+        this._toast(act === "core-load" ? this._t("Modell in VRAM geladen.", "Model loaded into VRAM.") : this._t("Modell aus VRAM entladen.", "Model unloaded from VRAM."));
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+      return;
+    }
+    if (act === "core-action") {
+      try {
+        await this._ws("ai_plugin/core/action", { action: actEl.dataset.action });
+        await this._loadCoreStatus();
+        this._render();
+        this._toast(this._t("Aktion ausgeführt.", "Action executed."));
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+      return;
+    }
+    if (act === "core-sleep") {
+      const ok = await this._confirm(
+        this._t("AI Core schlafen legen?", "Put AI Core to sleep?"),
+        this._t("Offene Nachrichten werden archiviert und der Host fährt herunter / geht in Standby.", "Pending messages will be archived and the host will shut down / suspend."),
+        this._t("Schlafen legen", "Sleep now"),
+        true
+      );
+      if (!ok) return;
+      try {
+        await this._ws("ai_plugin/core/sleep");
+        this._toast(this._t("Sleep-Signal gesendet.", "Sleep signal sent."));
+        await this._loadCoreStatus();
+        this._render();
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+      return;
+    }
+    if (act === "core-models-refresh") {
+      try {
+        const r = await this._ws("ai_plugin/core/ollama/models");
+        this._coreModels = r.installed || [];
+        this._renderMain();
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+      return;
+    }
+    if (act === "core-cfg-save") {
+      const g = (id) => this.shadowRoot.getElementById(`cc-${id}`);
+      const payload = {
+        ollama_url: g("ollama_url")?.value.trim(),
+        model_name: g("model_name")?.value,
+        embed_model: g("embed_model")?.value.trim(),
+        warmup_on_start: Boolean(g("warmup_on_start")?.checked),
+        qwen_tts_enabled: Boolean(g("qwen_tts_enabled")?.checked),
+        qwen_real_url: g("qwen_real_url")?.value.trim(),
+        ha_enabled: Boolean(g("ha_enabled")?.checked),
+        ha_url: g("ha_url")?.value.trim(),
+        half_life_days: Number(g("half_life_days")?.value),
+        top_diary_hits: Number(g("top_diary_hits")?.value),
+        vector_weight: Number(g("vector_weight")?.value),
+        bm25_weight: Number(g("bm25_weight")?.value),
+        vector_pool_size: Number(g("vector_pool_size")?.value),
+        recent_history_limit: Number(g("recent_history_limit")?.value),
+        graph_max_per_word: Number(g("graph_max_per_word")?.value),
+        graph_max_total: Number(g("graph_max_total")?.value),
+        ha_buffer_limit: Number(g("ha_buffer_limit")?.value),
+        archive_retention_limit: Number(g("archive_retention_limit")?.value),
+        idle_archive_seconds: Number(g("idle_archive_seconds")?.value),
+        idle_check_interval: Number(g("idle_check_interval")?.value),
+        archiver_timeout_seconds: Number(g("archiver_timeout_seconds")?.value),
+        sleep_mode: g("sleep_mode")?.value,
+        primary_speaker: g("primary_speaker")?.value.trim(),
+        guest_speaker: g("guest_speaker")?.value.trim(),
+        ephemeral_prefixes: parseList(g("ephemeral_prefixes")?.value),
+        server_host: g("server_host")?.value.trim(),
+        server_port: Number(g("server_port")?.value),
+        chroma_path: g("chroma_path")?.value.trim(),
+        chroma_collection: g("chroma_collection")?.value.trim(),
+        kuzu_path: g("kuzu_path")?.value.trim(),
+        db_name: g("db_name")?.value.trim(),
+      };
+      try {
+        const r = await this._ws("ai_plugin/core/config/save", { config: payload });
+        this._coreRestartFields = r.restart_required || [];
+        await this._loadCoreDetails();
+        this._toast(this._t("AI Core Konfiguration gespeichert.", "AI Core configuration saved."));
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+      return;
+    }
+    if (act === "insert-ph") {
+      const ta = this.shadowRoot.getElementById("cc-archiver_prompt");
+      const ph = actEl.dataset.ph || "";
+      if (ta && ph) {
+        const start = ta.selectionStart ?? ta.value.length;
+        const end = ta.selectionEnd ?? ta.value.length;
+        ta.value = ta.value.slice(0, start) + ph + ta.value.slice(end);
+        ta.focus();
+        ta.selectionStart = ta.selectionEnd = start + ph.length;
+        const chips = this.shadowRoot.getElementById("cc-prompt-chips");
+        if (chips) chips.innerHTML = this._promptChipsHtml(ta.value);
+      }
+      return;
+    }
+    if (act === "core-prompt-save" || act === "core-prompt-reset") {
+      if (act === "core-prompt-reset") {
+        const ok = await this._confirm(
+          this._t("Archivar-Prompt zurücksetzen?", "Reset archiver prompt?"),
+          this._t("Der benutzerdefinierte Prompt wird durch den Standard-Prompt ersetzt.", "Your custom prompt will be replaced with the built-in default."),
+          this._t("Zurücksetzen", "Reset"),
+          true
+        );
+        if (!ok) return;
+      }
+      const prompt = act === "core-prompt-reset" ? "" : this.shadowRoot.getElementById("cc-archiver_prompt")?.value ?? "";
+      try {
+        await this._ws("ai_plugin/core/config/save", { config: { archiver_prompt: prompt } });
+        await this._loadCoreDetails();
+        this._toast(this._t("Archivar-Prompt aktualisiert.", "Archiver prompt updated."));
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+      return;
+    }
+    if (act === "core-secret-set") {
+      const key = actEl.dataset.key;
+      const inp = this.shadowRoot.getElementById(key === "HA_TOKEN" ? "cs-ha-token" : "cs-admin-key");
+      const value = (inp?.value || "").trim();
+      if (!value) return;
+      try {
+        await this._ws("ai_plugin/core/secrets/set", { key, value });
+        if (inp) inp.value = "";
+        await this._loadCoreDetails();
+        this._toast(`${key} ${this._t("gespeichert.", "saved.")}`);
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+      return;
+    }
+    if (act === "core-secret-rotate") {
+      const ok = await this._confirm(
+        this._t("ADMIN_API_KEY rotieren?", "Rotate ADMIN_API_KEY?"),
+        this._t("Erzeugt einen neuen Key auf AI Core und aktualisiert ihn automatisch in Home Assistant.", "Generates a new key on AI Core and updates it automatically in Home Assistant."),
+        this._t("Rotieren", "Rotate")
+      );
+      if (!ok) return;
+      try {
+        const r = await this._ws("ai_plugin/core/secrets/rotate");
+        this._rotatedKey = r.key || null;
+        await this._loadCoreDetails();
+        this._toast(this._t("ADMIN_API_KEY rotiert & synchronisiert.", "ADMIN_API_KEY rotated & synced."));
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+      return;
+    }
+    if (act === "core-sec-save") {
+      const g = (id) => this.shadowRoot.getElementById(`cs-${id}`);
+      const payload = {
+        protect_sleep: Boolean(g("protect_sleep")?.checked),
+        protect_wake: Boolean(g("protect_wake")?.checked),
+        protect_chat: Boolean(g("protect_chat")?.checked),
+        protect_tts: Boolean(g("protect_tts")?.checked),
+        protect_models: Boolean(g("protect_models")?.checked),
+        ip_whitelist_enabled: Boolean(g("ip_whitelist_enabled")?.checked),
+        ip_whitelist: parseList(g("ip_whitelist")?.value),
+        trusted_proxies: parseList(g("trusted_proxies")?.value),
+        allowed_origins: parseList(g("allowed_origins")?.value),
+      };
+      try {
+        await this._ws("ai_plugin/core/config/save", { config: payload });
+        await this._loadCoreDetails();
+        this._toast(this._t("Sicherheitseinstellungen gespeichert.", "Security settings saved."));
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+      return;
+    }
+    if (act === "core-manifest") {
+      try {
+        const r = await this._ws("ai_plugin/core/manifest");
+        this._coreManifest = r.manifest || r;
+        this._renderMain();
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+      return;
+    }
+    if (act === "core-logs-refresh") {
+      try {
+        const r = await this._ws("ai_plugin/core/logs", { limit: 180 });
+        this._coreLogs = r.entries || [];
+        this._renderCoreLogsOnly();
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+      return;
+    }
+
+    // Memory actions
+    if (act === "core-mem-refresh") return this._loadCoreMemory(true);
+    if (act === "core-buf-del" || act === "core-diary-del") {
+      const ep = act === "core-buf-del" ? "ai_plugin/core/memory/buffer/delete" : "ai_plugin/core/memory/diary/delete";
+      try {
+        await this._ws(ep, { id: actEl.dataset.id });
+        await this._loadCoreMemory(true);
+        this._toast(this._t("Eintrag gelöscht.", "Entry deleted."));
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+      return;
+    }
+    if (act === "core-graph-del") {
+      try {
+        await this._ws("ai_plugin/core/memory/graph/delete", {
+          source: actEl.dataset.src,
+          relation: actEl.dataset.rel,
+          target: actEl.dataset.dst,
+        });
+        await this._loadCoreMemory(true);
+        this._toast(this._t("Graph-Fakt gelöscht.", "Graph fact deleted."));
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+      return;
+    }
+    if (act === "mem-add") {
+      const owner = (this.shadowRoot.getElementById("mem-new-owner")?.value || "").trim();
+      const text = (this.shadowRoot.getElementById("mem-new-text")?.value || "").trim();
+      if (!text) return;
+      try {
+        await this._ws("ai_plugin/memory/add", { owner, text });
+        this._memory = await this._ws("ai_plugin/memory");
+        this._renderMain();
+        this._toast(this._t("Notiz gespeichert.", "Note saved."));
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+      return;
+    }
+    if (act === "mem-forget") {
+      try {
+        await this._ws("ai_plugin/memory/forget", { id: actEl.dataset.id });
+        this._memory = await this._ws("ai_plugin/memory");
+        this._renderMain();
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+      return;
+    }
+
+    // Voice actions
+    if (act === "voice-enroll") {
+      const person = actEl.dataset.person;
+      const dev = this.shadowRoot.getElementById(`vp-dev-${person}`)?.value;
+      try {
+        await this._ws("ai_plugin/voice/enroll", { person, device_id: dev });
+        this._toast(this._t("Stimmaufnahme gestartet.", "Voice enrollment started."));
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+      return;
+    }
+    if (act === "voice-del") {
+      try {
+        await this._ws("ai_plugin/voice/delete", { person: actEl.dataset.person });
+        this._voice = await this._ws("ai_plugin/voice");
+        this._renderMain();
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+      return;
+    }
+
+    // MCP actions
+    if (act === "mcp-add") {
+      this._mcpEdit.push({ name: "mcp-server", transport: "stdio", command: "", args: [], env: {}, enabled: true });
+      this._renderMain();
+      return;
+    }
+    if (act === "mcp-preset") {
+      try {
+        const r = await this._ws("ai_plugin/mcp/preset", { preset: actEl.dataset.preset });
+        if (r?.server) {
+          this._mcpEdit.push(r.server);
+          this._renderMain();
+        }
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+      return;
+    }
+    if (act === "mcp-del") {
+      this._mcpEdit.splice(Number(actEl.dataset.idx), 1);
+      this._renderMain();
+      return;
+    }
+    if (act === "mcp-env-add") {
+      const k = prompt("ENV Key:");
+      if (!k) return;
+      const srv = this._mcpEdit[Number(actEl.dataset.idx)];
+      srv.env = { ...(srv.env || {}), [k.trim()]: "" };
+      this._renderMain();
+      return;
+    }
+    if (act === "mcp-env-del") {
+      const srv = this._mcpEdit[Number(actEl.dataset.idx)];
+      if (srv?.env) delete srv.env[actEl.dataset.ek];
+      this._renderMain();
+      return;
+    }
+    if (act === "mcp-test") {
+      try {
+        const srv = this._mcpEdit[Number(actEl.dataset.idx)];
+        const r = await this._ws("ai_plugin/mcp/test", { server: srv });
+        this._toast(r?.ok ? this._t(`Verbunden (${r.tools || 0} Tools)`, `Connected (${r.tools || 0} tools)`) : r?.error || "Fehler", !r?.ok);
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
     }
   }
 
-  _onPaste(e) {
-    if (!this._agentMode) return;
-    const files = e.clipboardData?.files;
-    if (files && files.length) {
-      e.preventDefault();
-      this._handleUploadFiles(files);
-    }
-  }
-
-  _onInput(e, isChange) {
+  async _onInput(e, isChange) {
     const t = e.target;
 
-    // Agent live inputs
+    if (t.dataset.act === "entry" && isChange) {
+      this._entryId = t.value;
+      this._edits = {};
+      this._errors = {};
+      this._mcpEdit = null;
+      await this._loadAll();
+      return;
+    }
+
     if (t.id === "ag-input") {
       this._agentDraft = t.value;
       t.style.height = "auto";
-      t.style.height = `${Math.min(210, Math.max(56, t.scrollHeight))}px`;
+      t.style.height = `${Math.min(210, t.scrollHeight)}px`;
       return;
     }
     if (t.id === "ag-file" && isChange) {
-      if (t.files?.length) this._handleUploadFiles(t.files);
+      if (t.files?.length) await this._handleUploadFiles(t.files);
       t.value = "";
       return;
     }
     if (t.id === "ag-mem-toggle" && isChange) {
-      this._agentMemory = t.checked;
-      if (this._agentChat) {
-        this._agentChat.memory = this._agentMemory;
-        this._ws("ai_plugin/agent/update", {
-          chat_id: this._agentChat.id,
-          memory: this._agentMemory,
-        })
-          .then((r) => {
-            if (r?.chat) {
-              this._upsertAgentSummary(r.chat);
-              this._renderAgentSidebarOnly();
-            }
-          })
-          .catch(() => {});
+      this._agentMemory = Boolean(t.checked);
+      if (this._agentChat?.id) {
+        try {
+          const r = await this._ws("ai_plugin/agent/update", {
+            chat_id: this._agentChat.id,
+            memory: this._agentMemory,
+          });
+          if (r?.chat) this._upsertAgentSummary(r.chat);
+        } catch (err) {
+          this._toast(err.message || String(err), true);
+        }
       }
       this._renderMain();
       return;
     }
+    if (t.id === "ag-set-max-chats") {
+      this._updateAgentSettingsWarning();
+      return;
+    }
 
-    // AI Core live inputs (keep focus intact)
-    if (t.id === "cc-unlock-embed") {
+    if (t.id === "cc-unlock-embed" && isChange) {
       const inp = this.shadowRoot.getElementById("cc-embed_model");
       if (inp) inp.disabled = !t.checked;
       return;
@@ -3366,880 +3958,117 @@ class AIStudioPanel extends HTMLElement {
       if (chips) chips.innerHTML = this._promptChipsHtml(t.value);
       return;
     }
-    if (t.id === "cc-log-search") {
-      this._logFilter = t.value;
+    if (t.id === "cc-log-level" || t.id === "cc-log-search") {
+      if (t.id === "cc-log-level") this._logLevel = t.value;
+      if (t.id === "cc-log-search") this._logFilter = t.value;
       this._renderCoreLogsOnly();
       return;
     }
-    if (t.id === "cc-log-level" && isChange) {
-      this._logLevel = t.value;
-      this._renderCoreLogsOnly();
-      return;
-    }
-    if (t.id === "cm-search") {
-      this._coreMemSearch = t.value;
+    if (t.id === "cm-search" || t.id === "cm-buf-filter") {
+      if (t.id === "cm-search") this._coreMemSearch = t.value;
+      if (t.id === "cm-buf-filter") this._coreBufFilter = t.value;
       clearTimeout(this._cmTimer);
-      this._cmTimer = setTimeout(() => this._loadCoreMemory(true), 240);
-      return;
-    }
-    if (t.id === "cm-buf-filter" && isChange) {
-      this._coreBufFilter = t.value;
-      this._loadCoreMemory(true);
+      this._cmTimer = setTimeout(() => this._loadCoreMemory(true), 220);
       return;
     }
 
-    if (t.dataset.act === "entry" && isChange) {
-      this._entryId = t.value;
-      this._edits = {};
-      this._mcpEdit = null;
-      this._voice = this._memory = this._mcp = null;
-      this._coreMemData = null;
-      this._loadAll();
-      return;
-    }
-    if (t.dataset.act === "presetpick" && isChange) {
-      this._presetPick = t.value || null;
-      const p = this._mcp && this._mcp.presets.find((x) => x.key === t.value);
-      if (p && !p.needs_value) this._addPreset(p.key);
-      else this._renderMain();
-      return;
-    }
-    if (t.dataset.mcp !== undefined) {
-      const s = this._mcpEdit[+t.dataset.mcp];
-      if (t.dataset.env !== undefined) {
-        const env = s.env[+t.dataset.env];
-        if (t.dataset.ef === "name") {
-          if (env.from === undefined && env.is_set) env.from = env.name;
-          env.name = t.value;
-        } else env.value = t.value;
-      } else if (t.dataset.mf === "args") s.args = t.value.split(/\s+/).filter(Boolean);
-      else s[t.dataset.mf] = t.value;
-      s._dirty = true;
+    // MCP live edits
+    if (t.dataset.mcpIdx !== undefined) {
+      const srv = this._mcpEdit?.[Number(t.dataset.mcpIdx)];
+      if (!srv) return;
+      if (t.dataset.mcpEnv !== undefined) {
+        srv.env[t.dataset.mcpEnv] = t.value;
+      } else {
+        const k = t.dataset.mcpK;
+        if (k === "enabled") srv.enabled = Boolean(t.checked);
+        else if (k === "args") srv.args = t.value.trim() ? t.value.trim().split(/\s+/) : [];
+        else srv[k] = t.value;
+        if (k === "transport" && isChange) this._renderMain();
+      }
       this._renderSaveBar();
       this._renderNav();
       return;
     }
 
-    const sid = t.dataset.s, name = t.dataset.f, kind = t.dataset.k;
-    if (!sid || !name || !kind) return;
-    let value;
-    if (kind === "bool") value = t.checked;
-    else if (kind === "num") {
-      value = t.value === "" ? null : Number(t.value);
-      t.parentElement.querySelectorAll(`[data-f="${CSS.escape(name)}"]`).forEach((x) => {
-        if (x !== t) x.value = t.value;
-      });
-    } else value = t.value;
-
-    this._setEdit(sid, name, value);
-    if (kind === "bool" || isChange) {
-      const field = t.closest(".field");
-      if (field) field.classList.add("dirty");
+    // Schema settings edits
+    const sec = t.dataset.sec;
+    const key = t.dataset.key;
+    if (!sec || !key) return;
+    let val;
+    if (t.type === "checkbox") val = Boolean(t.checked);
+    else if (t.type === "number" || t.type === "range") {
+      val = t.value === "" ? "" : Number(t.value);
+      const wrap = t.closest(".row");
+      if (wrap) {
+        for (const sib of wrap.querySelectorAll("input")) {
+          if (sib !== t) sib.value = t.value;
+        }
+      }
+    } else {
+      const orig = this._settings?.[sec]?.values?.[key];
+      val = Array.isArray(orig) ? parseList(t.value) : t.value;
     }
-  }
 
-  _setEdit(sid, name, value) {
-    const orig = this._settings[sid] ? this._settings[sid].values[name] : undefined;
-    this._edits[sid] = this._edits[sid] || {};
-    const same =
-      JSON.stringify(orig ?? null) === JSON.stringify(value ?? null) ||
-      (orig === undefined && value === "");
-    const f = this._settings[sid] && this._settings[sid].fields.find((x) => x.name === name);
-    if (f && f.secret ? value === "" : same) delete this._edits[sid][name];
-    else this._edits[sid][name] = value;
-    if (!Object.keys(this._edits[sid]).length) delete this._edits[sid];
-    if (sid === "system_fallback" && name === "panel_theme") {
-      this._applyTheme(value, true);
+    this._edits[sec] ||= {};
+    const base = this._settings?.[sec]?.values?.[key];
+    if (JSON.stringify(val) === JSON.stringify(base)) {
+      delete this._edits[sec][key];
+    } else {
+      this._edits[sec][key] = val;
     }
-    this._renderSaveBar();
+    t.closest(".field")?.classList.toggle("dirty", key in this._edits[sec]);
     this._renderNav();
+    this._renderSaveBar();
   }
 
-  async _onClick(e) {
-    const t = e.target.closest("[data-act],[data-tab],[data-coresub],[data-memsub]");
-    if (this._modelOpen && !e.target.closest(".combo")) {
-      this._modelOpen = false;
-      this._renderMain();
-    }
-    if (!t) return;
-
-    if (t.dataset.tab) {
-      this._tab = t.dataset.tab;
-      if (this._tab === "memory" && this._memSub !== "plugin") {
-        this._coreMemData = null;
-        this._coreMemError = null;
-      }
-      try {
-        localStorage.setItem("ai_studio_panel_tab", this._tab);
-      } catch (_e) {
-        /* ignore */
-      }
-      this._renderNav();
-      this._renderMain();
-      this._loadTabData();
-      if (this._tab === "studio") this._tick();
-      return;
-    }
-
-    if (t.dataset.coresub) {
-      this._coreSub = t.dataset.coresub;
-      this._renderMain();
-      await this._loadCoreDetails();
-      return;
-    }
-
-    if (t.dataset.memsub) {
-      this._memSub = t.dataset.memsub;
-      this._coreMemData = null;
-      this._coreMemError = null;
-      this._renderMain();
-      await this._loadTabData();
-      return;
-    }
-
-    const act = t.dataset.act;
-    if (act === "confirm-yes") return this._closeConfirm(true);
-    if (act === "confirm-no") return this._closeConfirm(false);
-    if (act === "rename-save") return await this._submitRenameModal();
-    if (act === "rename-cancel") return this._closeRenameModal();
-
-    if (act === "toggle-agent") {
-      if (this._agentMode) this._closeAgentMode();
-      else await this._openAgentMode();
-      return;
-    }
-
-    if (act === "toggle-theme") {
-      const next = this._theme === "home_assistant" ? "ai_studio" : "home_assistant";
-      this._applyTheme(next, true);
-      this._toast(
-        next === "home_assistant"
-          ? this._t("Design: Home Assistant", "Theme: Home Assistant")
-          : this._t("Design: AI Studio Glas", "Theme: AI Studio Glass")
-      );
-      return;
-    }
-
-    // ── Agent / Chat Actions ─────────────────────────────────────────────
-    if (act === "ag-new") {
-      await this._newAgentChat();
-      return;
-    } else if (act === "ag-select") {
-      await this._selectAgentChat(t.dataset.id);
-      return;
-    } else if (act === "ag-rename") {
-      e.stopPropagation();
-      this._openRenameModal(t.dataset.id);
-      return;
-    } else if (act === "ag-del") {
-      e.stopPropagation();
-      await this._deleteAgentChat(t.dataset.id);
-      return;
-    } else if (act === "ag-side") {
-      this._agentSideOpen = !this._agentSideOpen;
-      this._renderMain();
-      return;
-    } else if (act === "ag-img-pick") {
-      this.shadowRoot.getElementById("ag-file")?.click();
-      return;
-    } else if (act === "ag-img-rm") {
-      this._agentPendingImgs.splice(+t.dataset.i, 1);
-      this._renderPendingAttachmentsOnly();
-      return;
-    } else if (act === "ag-file-rm") {
-      this._agentPendingFiles.splice(+t.dataset.i, 1);
-      this._renderPendingAttachmentsOnly();
-      return;
-    } else if (act === "ag-send") {
-      await this._sendAgentMessage();
-      return;
-    } else if (act === "ag-stop") {
-      this._stopAgentStream();
-      this._toast(this._t("Generierung gestoppt.", "Generation stopped."));
-      this._renderMain();
-      return;
-    } else if (act === "copy-code") {
-      const code = this._codeBlocks[+t.dataset.idx];
-      if (code !== undefined) {
-        const ok = await this._copyText(code);
-        this._toast(ok ? this._t("Code kopiert!", "Code copied!") : this._t("Kopieren fehlgeschlagen.", "Copy failed."), !ok);
-      }
-      return;
-    }
-
-    if (act === "menu") {
-      this.dispatchEvent(new Event("hass-toggle-menu", { bubbles: true, composed: true }));
-    } else if (act === "recheck") {
-      await Promise.all([
-        this._ws("ai_plugin/status", { refresh: true })
-          .then((r) => (this._status = r))
-          .catch((err) => (this._status = { error: err.message || String(err) })),
-        this._loadCoreStatus(),
-      ]);
-      this._renderMain();
-      this._renderHeaderStatus();
-    } else if (act === "reload") {
-      const ok = await this._confirm(
-        this._t("AI Plugin neu laden?", "Reload AI Plugin?"),
-        this._t("Laufende Sprachgespräche werden dabei kurz unterbrochen.", "A conversation in progress will be interrupted."),
-        this._t("Neu laden", "Reload")
-      );
-      if (!ok) return;
-      try {
-        await this._ws("ai_plugin/reload");
-        this._toast(this._t("AI Plugin neu geladen.", "AI Plugin reloaded."));
-      } catch (err) {
-        this._toast(err.message || String(err), true);
-      }
-      setTimeout(() => this._loadAll(), 1600);
-    } else if (act === "discard") {
-      this._applyTheme(this._settings?.system_fallback?.values?.panel_theme || "ai_studio", true);
-      this._edits = {};
-      this._errors = {};
-      if (this._mcp) this._mcpEdit = JSON.parse(JSON.stringify(this._mcp.servers));
-      this._mcpErrors = null;
-      this._render();
-    } else if (act === "saveall") {
-      await this._saveAll();
-    } else if (act === "clearsecret") {
-      this._edits[t.dataset.s] = this._edits[t.dataset.s] || {};
-      this._edits[t.dataset.s][t.dataset.f] = "";
-      this._renderMain();
-      this._renderNav();
-    } else if (act === "devtoggle") {
+  _onKeyDown(e) {
+    const t = e.target;
+    if (t.id === "ag-input" && e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
-      const cur = this._value(t.dataset.s, t.dataset.f);
-      const set = new Set(Array.isArray(cur) ? cur : []);
-      if (set.has(t.dataset.id)) set.delete(t.dataset.id);
-      else set.add(t.dataset.id);
-      this._setEdit(t.dataset.s, t.dataset.f, [...set]);
-      this._renderMain();
-    } else if (act === "scan") {
-      this._models = null;
-      this._modelOpen = true;
-      this._renderMain();
-      await this._scanModels();
-    } else if (act === "modellist") {
-      this._modelOpen = !this._modelOpen;
-      this._renderMain();
-      if (this._modelOpen && !this._models) await this._scanModels();
-    } else if (act === "pickmodel") {
-      this._setEdit("provider", "model", t.dataset.m);
-      this._modelOpen = false;
-      this._renderMain();
+      this._sendAgentMessage();
+      return;
     }
-
-    // ── AI Core Actions ──────────────────────────────────────────────────
-    else if (act === "core-test") {
-      const url = this._value("ai_core", "ai_core_url") || "";
-      const api_prefix = this._value("ai_core", "ai_core_api_prefix") || "/api/admin/v1";
-      const api_key = this._edits.ai_core?.ai_core_api_key;
-      this._toast(this._t("Teste AI Core Verbindung…", "Testing AI Core connection…"));
-      try {
-        const r = await this._ws("ai_plugin/core/test", {
-          url,
-          api_prefix,
-          ...(api_key ? { api_key } : {}),
-        });
-        this._coreTestResult = r.ok
-          ? { ok: true, msg: `${this._t("Verbunden", "Connected")}: ${r.manifest?.display_name || r.manifest?.service || "AI Core"} v${r.manifest?.version || "?"}` }
-          : { ok: false, msg: r.error || this._t("Fehlgeschlagen", "Failed") };
-      } catch (err) {
-        this._coreTestResult = { ok: false, msg: err.message || String(err) };
+    if (t.id === "rename-input") {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        this._submitRenameModal();
+      } else if (e.key === "Escape") {
+        this._closeRenameModal();
       }
-      this._renderMain();
-    } else if (act === "core-wol") {
-      try {
-        const r = await this._ws("ai_plugin/core/wol");
-        this._toast(this._t(`Wake-on-LAN Paket an ${r.mac} gesendet!`, `Wake-on-LAN packet sent to ${r.mac}!`));
-      } catch (err) {
-        this._toast(err.message || String(err), true);
-      }
-    } else if (act === "core-load") {
-      this._toast(this._t("Lade Modell in den VRAM…", "Loading model into VRAM…"));
-      try {
-        const r = await this._ws("ai_plugin/core/ollama/load");
-        this._toast(this._t(`Modell ${r.model} im VRAM geladen!`, `Model ${r.model} loaded into VRAM!`));
-        await this._loadCoreStatus();
-        this._renderMain();
-        this._renderHeaderStatus();
-      } catch (err) {
-        this._toast(err.message || String(err), true);
-      }
-    } else if (act === "core-unload") {
-      try {
-        const r = await this._ws("ai_plugin/core/ollama/unload");
-        this._toast(this._t(`Modell ${r.model} aus dem VRAM entladen.`, `Model ${r.model} unloaded from VRAM.`));
-        await this._loadCoreStatus();
-        this._renderMain();
-        this._renderHeaderStatus();
-      } catch (err) {
-        this._toast(err.message || String(err), true);
-      }
-    } else if (act === "core-action") {
-      const action = t.dataset.action;
-      if (action === "archive-now") this._toast(this._t("Starte Tagebuch-Archivar…", "Starting diary archiver…"));
-      try {
-        const r = await this._ws("ai_plugin/core/action", { action });
-        if (action === "archive-now") {
-          this._toast(
-            r.status === "nothing_to_archive"
-              ? this._t("Alles aktuell — keine offenen Buffer-Nachrichten.", "Up to date — no pending buffer messages.")
-              : this._t(`Archiviert: ${r.processed || 0} Nachrichten (${r.facts_saved || 0} Fakten).`, `Archived: ${r.processed || 0} messages (${r.facts_saved || 0} facts).`)
-          );
-        } else if (action === "push-ha") {
-          this._toast(
-            r.ok
-              ? this._t("HA-Sensoren synchronisiert.", "HA sensors synced.")
-              : `${this._t("HA-Sync Hinweis", "HA sync warning")}: ${r.error || this._t("Token prüfen", "check token")}`,
-            !r.ok
-          );
-        } else {
-          this._toast(this._t("Aktion ausgeführt.", "Action completed."));
-        }
-        await this._loadCoreStatus();
-        this._renderMain();
-      } catch (err) {
-        this._toast(err.message || String(err), true);
-      }
-    } else if (act === "core-sleep") {
-      const mode = this._coreStatus?.data?.security?.sleep_mode || "shutdown";
-      const ok = await this._confirm(
-        this._t("AI Core schlafen legen?", "Put AI Core to sleep?"),
-        this._t(
-          `Offene Nachrichten werden erst archiviert, danach führt der Server "${mode}" aus.`,
-          `Pending messages will be archived first, then the host executes "${mode}".`
-        ),
-        this._t("Schlafen legen", "Sleep now"),
-        true
-      );
-      if (!ok) return;
-      try {
-        await this._ws("ai_plugin/core/action", { action: "sleep" });
-        this._toast(this._t(`Sleep (${mode}) ausgelöst.`, `Sleep (${mode}) triggered.`));
-      } catch (err) {
-        this._toast(err.message || String(err), true);
-      }
-    } else if (act === "core-cfg-save") {
-      const g = (id) => this.shadowRoot.getElementById(`cc-${id}`);
-      const patch = {
-        ollama_url: g("ollama_url").value.trim(),
-        model_name: g("model_name").value.trim(),
-        warmup_on_start: g("warmup_on_start").checked,
-        qwen_tts_enabled: g("qwen_tts_enabled").checked,
-        qwen_real_url: g("qwen_real_url").value.trim(),
-        ha_enabled: g("ha_enabled").checked,
-        ha_url: g("ha_url").value.trim(),
-        half_life_days: parseFloat(g("half_life_days").value),
-        top_diary_hits: parseInt(g("top_diary_hits").value, 10),
-        vector_weight: parseFloat(g("vector_weight").value),
-        bm25_weight: parseFloat(g("bm25_weight").value),
-        vector_pool_size: parseInt(g("vector_pool_size").value, 10),
-        recent_history_limit: parseInt(g("recent_history_limit").value, 10),
-        graph_max_per_word: parseInt(g("graph_max_per_word").value, 10),
-        graph_max_total: parseInt(g("graph_max_total").value, 10),
-        ha_buffer_limit: parseInt(g("ha_buffer_limit").value, 10),
-        archive_retention_limit: parseInt(g("archive_retention_limit").value, 10),
-        idle_archive_seconds: parseInt(g("idle_archive_seconds").value, 10),
-        idle_check_interval: parseInt(g("idle_check_interval").value, 10),
-        archiver_timeout_seconds: parseInt(g("archiver_timeout_seconds").value, 10),
-        sleep_mode: g("sleep_mode").value,
-        primary_speaker: g("primary_speaker").value.trim(),
-        guest_speaker: g("guest_speaker").value.trim(),
-        ephemeral_prefixes: parseList(g("ephemeral_prefixes").value),
-        server_host: g("server_host").value.trim(),
-        server_port: parseInt(g("server_port").value, 10),
-        chroma_path: g("chroma_path").value.trim(),
-        chroma_collection: g("chroma_collection").value.trim(),
-        kuzu_path: g("kuzu_path").value.trim(),
-        db_name: g("db_name").value.trim(),
-      };
-      if (g("unlock-embed")?.checked) {
-        patch.embed_model = g("embed_model").value.trim();
-      }
-      try {
-        const r = await this._ws("ai_plugin/core/config/save", { patch });
-        this._coreConfig = r.config;
-        this._coreRestartFields = r.restart_required || [];
-        this._toast(
-          this._coreRestartFields.length
-            ? this._t("Gespeichert (Neustart für Pfad/Port erforderlich).", "Saved (restart required for path/port changes).")
-            : this._t("AI Core Konfiguration live übernommen!", "AI Core configuration applied live!")
-        );
-        this._renderMain();
-      } catch (err) {
-        this._toast(err.message || String(err), true);
-      }
-    } else if (act === "insert-ph") {
-      const ta = this.shadowRoot.getElementById("cc-archiver_prompt");
-      if (!ta) return;
-      const ph = t.dataset.ph;
-      const start = ta.selectionStart ?? ta.value.length;
-      const end = ta.selectionEnd ?? ta.value.length;
-      ta.value = ta.value.slice(0, start) + ph + ta.value.slice(end);
-      ta.focus();
-      ta.selectionStart = ta.selectionEnd = start + ph.length;
-      const chips = this.shadowRoot.getElementById("cc-prompt-chips");
-      if (chips) chips.innerHTML = this._promptChipsHtml(ta.value);
-    } else if (act === "core-prompt-save") {
-      const ta = this.shadowRoot.getElementById("cc-archiver_prompt");
-      try {
-        const r = await this._ws("ai_plugin/core/config/save", {
-          patch: { archiver_prompt: ta ? ta.value : "" },
-        });
-        this._coreConfig = r.config;
-        this._toast(this._t("Archivar-Prompt gespeichert!", "Archiver prompt saved!"));
-      } catch (err) {
-        this._toast(err.message || String(err), true);
-      }
-    } else if (act === "core-prompt-reset") {
-      const ok = await this._confirm(
-        this._t("Archivar-Prompt zurücksetzen?", "Reset archiver prompt?"),
-        this._t("Der aktuelle Prompt wird durch die Standard-Vorlage ersetzt.", "The current prompt will be replaced with the default template."),
-        this._t("Zurücksetzen", "Reset"),
-        true
-      );
-      if (!ok) return;
-      try {
-        const r = await this._ws("ai_plugin/core/prompt/reset");
-        if (this._coreConfig) this._coreConfig.archiver_prompt = r.archiver_prompt;
-        this._toast(this._t("Archivar-Prompt zurückgesetzt.", "Archiver prompt reset."));
-        this._renderMain();
-      } catch (err) {
-        this._toast(err.message || String(err), true);
-      }
-    } else if (act === "core-sec-save") {
-      const g = (id) => this.shadowRoot.getElementById(`cs-${id}`);
-      const patch = {
-        protect_sleep: g("protect_sleep").checked,
-        protect_wake: g("protect_wake").checked,
-        protect_chat: g("protect_chat").checked,
-        protect_tts: g("protect_tts").checked,
-        protect_models: g("protect_models").checked,
-        ip_whitelist_enabled: g("ip_whitelist_enabled").checked,
-        ip_whitelist: parseList(g("ip_whitelist").value),
-        trusted_proxies: parseList(g("trusted_proxies").value),
-        allowed_origins: parseList(g("allowed_origins").value),
-      };
-      try {
-        const r = await this._ws("ai_plugin/core/config/save", { patch });
-        this._coreConfig = r.config;
-        this._toast(this._t("Sicherheitseinstellungen auf AI Core aktualisiert!", "AI Core security settings updated!"));
-      } catch (err) {
-        this._toast(err.message || String(err), true);
-      }
-    } else if (act === "core-secret-set") {
-      const key = t.dataset.key;
-      const inp = this.shadowRoot.getElementById(key === "HA_TOKEN" ? "cs-ha-token" : "cs-admin-key");
-      const val = (inp?.value || "").trim();
-      if (key === "ADMIN_API_KEY" && val.length < 16) {
-        this._toast(this._t("ADMIN_API_KEY muss mindestens 16 Zeichen lang sein.", "ADMIN_API_KEY must be at least 16 characters."), true);
-        return;
-      }
-      try {
-        const r = await this._ws("ai_plugin/core/secrets/set", { key, value: val });
-        this._coreSecrets = r.secrets || this._coreSecrets;
-        if (inp) inp.value = "";
-        this._toast(
-          r.ha_synced
-            ? this._t(`${key} aktualisiert & automatisch in HA synchronisiert!`, `${key} updated & auto-synced to HA!`)
-            : this._t(`${key} gespeichert!`, `${key} saved!`)
-        );
-        this._renderMain();
-      } catch (err) {
-        this._toast(err.message || String(err), true);
-      }
-    } else if (act === "core-secret-rotate") {
-      const ok = await this._confirm(
-        this._t("ADMIN_API_KEY rotieren?", "Rotate ADMIN_API_KEY?"),
-        this._t(
-          "Erzeugt einen neuen Key auf AI Core und übernimmt ihn automatisch in Home Assistant. Andere direkte Clients müssen den neuen Key eintragen.",
-          "Generates a new key on AI Core and automatically syncs it to Home Assistant. Other direct clients will need the new key."
-        ),
-        this._t("Jetzt rotieren", "Rotate now"),
-        true
-      );
-      if (!ok) return;
-      try {
-        const r = await this._ws("ai_plugin/core/secrets/rotate");
-        this._coreSecrets = r.secrets || this._coreSecrets;
-        this._rotatedKey = r.new_api_key || null;
-        this._toast(this._t("Neuer ADMIN_API_KEY generiert & in HA gespeichert!", "New ADMIN_API_KEY generated & saved to HA!"));
-        this._renderMain();
-      } catch (err) {
-        this._toast(err.message || String(err), true);
-      }
-    } else if (act === "core-manifest") {
-      try {
-        this._coreManifest = await this._ws("ai_plugin/core/manifest");
-        this._renderMain();
-      } catch (err) {
-        this._toast(err.message || String(err), true);
-      }
-    } else if (act === "core-logs-refresh") {
-      await this._loadCoreDetails();
-    } else if (act === "core-models-refresh") {
-      try {
-        const r = await this._ws("ai_plugin/core/ollama/models");
-        this._coreModels = r.installed || [];
-        this._toast(
-          r.reachable === false
-            ? this._t("Ollama aktuell nicht erreichbar — Fallback aktiv.", "Ollama unreachable — fallback active.")
-            : this._t(`${this._coreModels.length} Modelle aus Ollama geladen.`, `Loaded ${this._coreModels.length} models from Ollama.`),
-          r.reachable === false
-        );
-        this._renderMain();
-      } catch (err) {
-        this._toast(err.message || String(err), true);
-      }
+      return;
     }
-
-    // ── AI Core Memory CRUD ──────────────────────────────────────────────
-    else if (act === "cm-refresh") {
-      this._coreMemData = null;
-      this._coreMemError = null;
-      this._renderCoreMemListOnly();
-      await this._loadCoreMemory(true);
-    } else if (act === "cm-buf-tog") {
-      try {
-        await this._ws("ai_plugin/core/memory/buffer/toggle", { msg_id: +t.dataset.id });
-        await this._loadCoreMemory(true);
-      } catch (err) {
-        this._toast(err.message || String(err), true);
+    if (t.id === "ag-set-max-chats" || t.id === "ag-set-max-messages") {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        this._submitAgentSettingsModal();
+      } else if (e.key === "Escape") {
+        this._closeAgentSettingsModal();
       }
-    } else if (act === "cm-buf-del") {
-      const ok = await this._confirm(
-        this._t("Nachricht löschen?", "Delete message?"),
-        this._t(`Buffer-Eintrag #${t.dataset.id} dauerhaft aus SQLite entfernen?`, `Permanently delete buffer entry #${t.dataset.id} from SQLite?`),
-        this._t("Löschen", "Delete"),
-        true
-      );
-      if (!ok) return;
-      try {
-        await this._ws("ai_plugin/core/memory/buffer/delete", { msg_id: +t.dataset.id });
-        this._toast(this._t("Nachricht gelöscht.", "Message deleted."));
-        await this._loadCoreMemory(true);
-      } catch (err) {
-        this._toast(err.message || String(err), true);
-      }
-    } else if (act === "cm-diary-del") {
-      const ok = await this._confirm(
-        this._t("Tagebucheintrag löschen?", "Delete diary entry?"),
-        this._t("Eintrag dauerhaft aus ChromaDB entfernen?", "Permanently remove this entry from ChromaDB?"),
-        this._t("Löschen", "Delete"),
-        true
-      );
-      if (!ok) return;
-      try {
-        await this._ws("ai_plugin/core/memory/diary/delete", { doc_id: t.dataset.id });
-        this._toast(this._t("Tagebucheintrag gelöscht.", "Diary entry deleted."));
-        await this._loadCoreMemory(true);
-      } catch (err) {
-        this._toast(err.message || String(err), true);
-      }
-    } else if (act === "cm-g-add") {
-      const subject = (this.shadowRoot.getElementById("cm-g-subj")?.value || "").trim();
-      const relationship = (this.shadowRoot.getElementById("cm-g-rel")?.value || "").trim();
-      const object = (this.shadowRoot.getElementById("cm-g-obj")?.value || "").trim();
-      if (!subject || !relationship || !object) {
-        this._toast(this._t("Bitte Subjekt, Beziehung und Objekt ausfüllen.", "Please fill in subject, relationship, and object."), true);
-        return;
-      }
-      try {
-        await this._ws("ai_plugin/core/memory/graph/add", { subject, relationship, object });
-        this.shadowRoot.getElementById("cm-g-subj").value = "";
-        this.shadowRoot.getElementById("cm-g-rel").value = "";
-        this.shadowRoot.getElementById("cm-g-obj").value = "";
-        this._toast(this._t("Graph-Fakt gespeichert.", "Graph fact saved."));
-        await this._loadCoreMemory(true);
-      } catch (err) {
-        this._toast(err.message || String(err), true);
-      }
-    } else if (act === "cm-g-del") {
-      const { subj, rel, obj } = t.dataset;
-      const ok = await this._confirm(
-        this._t("Graph-Fakt löschen?", "Delete graph fact?"),
-        this._t(`"${subj} —[${rel}]→ ${obj}" wirklich entfernen?`, `Remove "${subj} —[${rel}]→ ${obj}"?`),
-        this._t("Löschen", "Delete"),
-        true
-      );
-      if (!ok) return;
-      try {
-        await this._ws("ai_plugin/core/memory/graph/delete", { subject: subj, relationship: rel, object: obj });
-        this._toast(this._t("Graph-Fakt gelöscht.", "Graph fact deleted."));
-        await this._loadCoreMemory(true);
-      } catch (err) {
-        this._toast(err.message || String(err), true);
-      }
+      return;
     }
-
-    // ── Voice, Plugin Memory & MCP Actions ───────────────────────────────
-    else if (act === "enroll") {
-      this._enrollFor = t.dataset.p;
-      this._renderMain();
-    } else if (act === "enrollcancel") {
-      this._enrollFor = null;
-      this._renderMain();
-    } else if (act === "enrollgo") {
-      const sat = this.shadowRoot.querySelector('[data-act="enrollsat"]');
-      try {
-        const r = await this._ws("ai_plugin/voice/enroll", { person: t.dataset.p, satellite: sat.value });
-        this._toast(
-          r.mode === "started"
-            ? this._t(`${r.satellite} fragt jetzt — antworte normal.`, `${r.satellite} is asking now — answer in your normal voice.`)
-            : this._t(`Sage das Wake-Word an ${r.satellite}.`, `Say the wake word at ${r.satellite} to start.`)
-        );
-        this._enrollFor = null;
-      } catch (err) {
-        this._toast(err.message || String(err), true);
-      }
-      this._loadTabData();
-    } else if (act === "voicedel") {
-      const ok = await this._confirm(
-        this._t("Stimme löschen?", "Delete voice?"),
-        this._t(`Gespeicherte Stimm-Fingerabdrücke von ${t.dataset.n} löschen?`, `Delete stored voiceprints of ${t.dataset.n}?`),
-        this._t("Löschen", "Delete"),
-        true
-      );
-      if (!ok) return;
-      await this._ws("ai_plugin/voice/delete", { person: t.dataset.p });
-      this._toast(this._t("Stimme gelöscht.", "Voice deleted."));
-      this._loadTabData();
-    } else if (act === "forget") {
-      const ok = await this._confirm(
-        this._t("Fakt vergessen?", "Forget fact?"),
-        this._t(`"${t.dataset.fact}" aus dem Plugin-Gedächtnis löschen?`, `Forget "${t.dataset.fact}"?`),
-        this._t("Vergessen", "Forget"),
-        true
-      );
-      if (!ok) return;
-      const r = await this._ws("ai_plugin/memory/forget", { key: t.dataset.key, index: +t.dataset.i, fact: t.dataset.fact });
-      this._toast(
-        r.deleted
-          ? this._t("Gelöscht.", "Forgotten.")
-          : this._t("Wurde zwischenzeitlich geändert — neu geladen.", "Changed meanwhile — reloaded."),
-        !r.deleted
-      );
-      this._loadTabData();
-    } else if (act === "factedit") {
-      this._factEdit = { key: t.dataset.key, i: +t.dataset.i };
-      this._renderMain();
-      this.shadowRoot.getElementById("factedit")?.focus();
-    } else if (act === "factcancel") {
-      this._factEdit = null;
-      this._renderMain();
-    } else if (act === "factsave") {
-      const ta = this.shadowRoot.getElementById("factedit");
-      const r = await this._ws("ai_plugin/memory/edit", { key: t.dataset.key, index: +t.dataset.i, fact: t.dataset.fact, new: ta ? ta.value : "" });
-      this._toast(
-        r.saved
-          ? this._t("Gespeichert.", "Saved.")
-          : this._t("Nicht gespeichert (leer, doppelt oder geändert).", "Not saved (empty, duplicate, or changed)."),
-        !r.saved
-      );
-      if (r.saved) this._factEdit = null;
-      this._loadTabData();
-    } else if (act === "factadd") {
-      const owner = this.shadowRoot.getElementById("factowner");
-      const input = this.shadowRoot.getElementById("factnew");
-      if (!input || !input.value.trim()) return;
-      const r = await this._ws("ai_plugin/memory/edit", { key: owner.value, new: input.value });
-      this._toast(
-        r.saved
-          ? this._t("Hinzugefügt.", "Added.")
-          : this._t("Nicht hinzugefügt (leer oder schon vorhanden).", "Not added (empty or already saved)."),
-        !r.saved
-      );
-      this._loadTabData();
-    } else if (act === "diaryedit") {
-      this._diaryEdit = t.dataset.id;
-      this._renderMain();
-      this.shadowRoot.getElementById("diaryedit")?.focus();
-    } else if (act === "diarycancel") {
-      this._diaryEdit = null;
-      this._renderMain();
-    } else if (act === "diarysave") {
-      const ta = this.shadowRoot.getElementById("diaryedit");
-      const r = await this._ws("ai_plugin/diary/edit", { note: t.dataset.id, text: ta ? ta.value : "", expected: t.dataset.text });
-      this._toast(r.saved ? this._t("Gespeichert.", "Saved.") : this._t("Nicht gespeichert.", "Not saved."), !r.saved);
-      if (r.saved) this._diaryEdit = null;
-      this._loadTabData();
-    } else if (act === "diarydel") {
-      const ok = await this._confirm(
-        this._t("Tagebuchnotiz löschen?", "Delete diary note?"),
-        this._t("Diese Plugin-Tagebuchnotiz entfernen?", "Remove this plugin diary note?"),
-        this._t("Löschen", "Delete"),
-        true
-      );
-      if (!ok) return;
-      await this._ws("ai_plugin/diary/delete", { note: t.dataset.id });
-      this._loadTabData();
-    } else if (act === "jobdel") {
-      const ok = await this._confirm(
-        this._t("Eintrag abbrechen?", "Cancel scheduled item?"),
-        this._t("Diesen geplanten Alarm/Timer abbrechen?", "Cancel this scheduled alarm or reminder?"),
-        this._t("Abbrechen", "Cancel"),
-        true
-      );
-      if (!ok) return;
-      await this._ws("ai_plugin/schedule/cancel", { job: t.dataset.id });
-      this._loadTabData();
-    } else if (act === "mcprm") {
-      this._mcpEdit.splice(+t.dataset.pos, 1);
-      this._mcpEdit._dirty = true;
-      this._renderMain();
-      this._renderNav();
-    } else if (act === "mcpadd") {
-      this._mcpEdit.push(
-        t.dataset.t === "stdio"
-          ? { index: null, transport: "stdio", command: "", args: [], env: [], _dirty: true }
-          : { index: null, transport: "http", url: "", token_set: false, _dirty: true }
-      );
-      this._renderMain();
-      this._renderNav();
-    } else if (act === "presetadd") {
-      const val = this.shadowRoot.getElementById("presetval");
-      await this._addPreset(this._presetPick, val ? val.value : "");
-    } else if (act === "envadd") {
-      const s = this._mcpEdit[+t.dataset.pos];
-      s.env = s.env || [];
-      s.env.push({ name: "", value: "", is_set: false });
-      s._dirty = true;
-      this._renderMain();
-    } else if (act === "envrm") {
-      const s = this._mcpEdit[+t.dataset.pos];
-      s.env.splice(+t.dataset.j, 1);
-      s._dirty = true;
-      this._renderMain();
-      this._renderNav();
+    if (e.key === "Escape") {
+      if (this._renameChatId) this._closeRenameModal();
+      if (this._confirmResolve) this._closeConfirm(false);
     }
   }
 
-  async _addPreset(key, value) {
-    try {
-      const server = await this._ws("ai_plugin/mcp/preset", value ? { key, value } : { key });
-      server._dirty = true;
-      this._mcpEdit.push(server);
-      this._presetPick = null;
-    } catch (err) {
-      this._toast(err.message || String(err), true);
+  _onPaste(e) {
+    if (!this._agentMode) return;
+    const files = e.clipboardData?.files;
+    if (files?.length) {
+      e.preventDefault();
+      this._handleUploadFiles(files);
     }
-    this._renderMain();
-    this._renderNav();
   }
 
-  _mcpDirty() {
-    if (!this._mcpEdit || !this._mcp) return false;
-    if (this._mcpEdit._dirty || this._mcpEdit.length !== this._mcp.servers.length) return true;
-    return this._mcpEdit.some((s) => s._dirty);
-  }
-
-  async _scanModels() {
-    const base = this._value("provider", "base_url");
-    const key = this._edits.provider && this._edits.provider.api_key;
-    try {
-      const r = await this._ws("ai_plugin/models", key ? { base_url: base, api_key: key } : { base_url: base });
-      this._models = r.models;
-      this._modelsError = r.error || (r.models.length ? null : this._t("Server listet keine Modelle.", "The server lists no models."));
-    } catch (err) {
-      this._modelsError = err.message || String(err);
-    }
-    this._renderMain();
-  }
-
-  async _saveAll() {
-    this._busy = true;
-    this._renderSaveBar();
-    let ok = true;
-    const order = [
-      "provider",
-      "llm_settings",
-      "vision_audio",
-      "system_fallback",
-      "web_search",
-      "memory",
-      "tools",
-      "admin_mcp",
-      "voice",
-      "ai_core",
-    ];
-    const sections = Object.keys(this._edits).sort((a, b) => order.indexOf(a) - order.indexOf(b));
-    for (const sid of sections) {
-      const values = { ...this._settings[sid].values, ...this._edits[sid] };
-      for (const f of this._settings[sid].fields) {
-        if (f.secret && !(f.name in this._edits[sid])) delete values[f.name];
-      }
-      try {
-        const r = await this._ws("ai_plugin/settings/save", {
-          section: sid,
-          values,
-          language: this._hass.language,
-        });
-        if (r.saved) {
-          delete this._edits[sid];
-          delete this._errors[sid];
-        } else {
-          ok = false;
-          this._errors[sid] = r.errors;
-          const first = Object.entries(r.errors)[0];
-          this._toast(
-            `${this._settings[sid].title || sid}: ${first ? `${this._fieldLabel(sid, first[0])} — ${first[1]}` : this._t("nicht gespeichert", "not saved")}`,
-            true
-          );
-        }
-      } catch (err) {
-        ok = false;
-        this._toast(err.message || String(err), true);
-      }
-    }
-
-    if (this._mcpDirty()) {
-      const servers = this._mcpEdit.map((s) => {
-        const out = { index: s.index, transport: s.transport };
-        if (s.transport === "stdio") {
-          out.command = s.command;
-          out.args = s.args || [];
-          out.env = (s.env || []).map((e) => {
-            const v = { name: e.name };
-            if (e.value) v.value = e.value;
-            if (e.from) v.from = e.from;
-            return v;
-          });
-        } else {
-          out.url = s.url;
-          if (s.token) out.token = s.token;
-        }
-        return out;
-      });
-      try {
-        const r = await this._ws("ai_plugin/mcp/save", { servers });
-        if (r.saved) {
-          this._mcpErrors = null;
-          this._mcpEdit = null;
-        } else {
-          ok = false;
-          this._mcpErrors = r.errors;
-          this._toast(this._t("MCP-Server nicht gespeichert.", "MCP servers not saved."), true);
-        }
-      } catch (err) {
-        ok = false;
-        this._toast(err.message || String(err), true);
-      }
-    }
-
-    this._busy = false;
-    if (ok) this._toast(this._t("Gespeichert — Integration wird neu geladen…", "Saved — reloading integration…"));
-    setTimeout(async () => {
-      await this._loadAll();
-    }, 1800);
-    this._render();
-  }
-
-  _toast(text, bad = false) {
-    const el = this.shadowRoot.getElementById("toast");
-    el.innerHTML = `<div class="toast ${bad ? "bad" : ""}">${esc(text)}</div>`;
-    clearTimeout(this._toastT);
-    this._toastT = setTimeout(() => (el.innerHTML = ""), bad ? 6000 : 3500);
+  _toast(msg, bad = false) {
+    const box = this.shadowRoot?.getElementById("toast");
+    if (!box) return;
+    box.innerHTML = `<div class="toast ${bad ? "bad" : ""}">${esc(msg)}</div>`;
+    clearTimeout(this._toastTimer);
+    this._toastTimer = setTimeout(() => {
+      if (box) box.innerHTML = "";
+    }, 3800);
   }
 }
 
