@@ -2408,8 +2408,26 @@ class AIStudioPanel extends HTMLElement {
   _viewAICoreConfig() {
     const c = this._coreConfig;
     if (!c) return `<div class="loading">${this._t("Lade Konfiguration…", "Loading configuration…")}</div>`;
-    const modelOpts = (this._coreModels || [])
-      .map((m) => `<option value="${esc(m.name)}"></option>`)
+    const loadedSet = new Set(
+      (this._coreStatus?.data?.ollama?.loaded_models || []).map((m) => m.name)
+    );
+    const modelList = (this._coreModels || []).filter(
+      (m) => m?.name && !m.name.toLowerCase().includes("embed")
+    );
+    if (c.model_name && !modelList.some((m) => m.name === c.model_name)) {
+      modelList.unshift({ name: c.model_name });
+    }
+    const modelOpts = modelList
+      .map((m) => {
+        const meta = [
+          m.parameter_size,
+          m.quantization,
+          m.size_bytes > 0 ? fmtBytes(m.size_bytes) : "",
+          loadedSet.has(m.name) ? "VRAM" : "",
+        ].filter(Boolean);
+        const label = meta.length ? `${m.name} (${meta.join(" · ")})` : m.name;
+        return `<option value="${esc(m.name)}" ${m.name === c.model_name ? "selected" : ""}>${esc(label)}</option>`;
+      })
       .join("");
 
     return `
@@ -2421,8 +2439,10 @@ class AIStudioPanel extends HTMLElement {
             <div class="fg full"><label>Ollama API URL</label><input id="cc-ollama_url" class="mono" value="${esc(c.ollama_url)}"></div>
             <div class="fg full">
               <label><span>${this._t("Hauptmodell (Live-Wechsel)", "Primary model (live switch)")}</span></label>
-              <input id="cc-model_name" class="mono" list="cc-model-list" value="${esc(c.model_name)}">
-              <datalist id="cc-model-list">${modelOpts}</datalist>
+              <div class="row">
+                <select id="cc-model_name" class="mono">${modelOpts}</select>
+                <button type="button" class="btn ghost sm" data-act="core-models-refresh" title="${this._t("Ollama-Modelle neu einlesen", "Refresh Ollama models")}">↻</button>
+              </div>
             </div>
             <div class="fg full">
               <label>
@@ -3652,6 +3672,20 @@ class AIStudioPanel extends HTMLElement {
       }
     } else if (act === "core-logs-refresh") {
       await this._loadCoreDetails();
+    } else if (act === "core-models-refresh") {
+      try {
+        const r = await this._ws("ai_plugin/core/ollama/models");
+        this._coreModels = r.installed || [];
+        this._toast(
+          r.reachable === false
+            ? this._t("Ollama aktuell nicht erreichbar — Fallback aktiv.", "Ollama unreachable — fallback active.")
+            : this._t(`${this._coreModels.length} Modelle aus Ollama geladen.`, `Loaded ${this._coreModels.length} models from Ollama.`),
+          r.reachable === false
+        );
+        this._renderMain();
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
     }
 
     // ── AI Core Memory CRUD ──────────────────────────────────────────────
