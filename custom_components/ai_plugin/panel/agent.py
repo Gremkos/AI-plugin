@@ -1,18 +1,21 @@
-"""Persistent Agent/Chat backend for AI Studio.
+"""Persistent Agent/Chat backend for AI Studio (SQLite-backed).
 
-Stores conversations in Home Assistant's `.storage` (synced across all devices),
-authenticates turns with the logged-in HA admin user (so Admin-MCP & speaker
-identity work natively without satellite voice-ID or media ducking), supports
-multimodal image attachments, live delta streaming, and per-chat memory toggling
-via the `[Chat]` ephemeral prefix.
+Stores conversations in a dedicated SQLite database inside Home Assistant's
+`.storage` directory (automatically migrating existing JSON chats on first run),
+authenticates turns with the logged-in HA admin user, supports multimodal image
+and text/code file attachments, live delta streaming, chat renaming, and
+per-chat memory toggling via the `[Chat]` ephemeral prefix.
 """
 
 from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime
+import json
 import logging
+from pathlib import Path
 import re
+import sqlite3
 import time
 from typing import Any
 
@@ -27,12 +30,56 @@ from ..const import CONF_MODEL, DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 
-_STORAGE_VERSION = 1
-_STORAGE_KEY = f"{DOMAIN}_agent_chats"
+_LEGACY_STORAGE_VERSION = 1
+_LEGACY_STORAGE_KEY = f"{DOMAIN}_agent_chats"
 _STORE_DATA_KEY = "_agent_store"
-_MAX_CHATS = 50
-_MAX_MESSAGES = 200
+
+_MAX_CHATS = 500
+_MAX_MESSAGES = 1000
+_MAX_IMAGES = 4
+_MAX_FILES = 5
+_MAX_FILE_CHARS = 120_000
+
 _CHAT_PREFIX_RE = re.compile(r"^\s*\[chat\]\s*:?\s*", re.IGNORECASE)
+
+_EXT_LANG_MAP: dict[str, str] = {
+    "yml": "yaml",
+    "yaml": "yaml",
+    "py": "python",
+    "js": "javascript",
+    "mjs": "javascript",
+    "ts": "typescript",
+    "tsx": "tsx",
+    "jsx": "jsx",
+    "json": "json",
+    "sh": "bash",
+    "bash": "bash",
+    "zsh": "bash",
+    "ps1": "powershell",
+    "sql": "sql",
+    "html": "html",
+    "htm": "html",
+    "css": "css",
+    "scss": "scss",
+    "xml": "xml",
+    "toml": "toml",
+    "ini": "ini",
+    "cfg": "ini",
+    "conf": "nginx",
+    "md": "markdown",
+    "txt": "text",
+    "log": "log",
+    "csv": "csv",
+    "c": "c",
+    "cpp": "cpp",
+    "h": "c",
+    "rs": "rust",
+    "go": "go",
+    "java": "java",
+    "php": "php",
+    "rb": "ruby",
+    "dockerfile": "dockerfile",
+}
 
 
 def _now_iso() -> str:
@@ -51,66 +98,448 @@ def _strip_chat_tag(text: str) -> str:
     return cleaned if cleaned else (text or "")
 
 
-def _auto_title(text: str, has_images: bool) -> str:
+def _auto_title(
+    text: str,
+    has_images: bool,
+    file_names: list[str] | None = None,
+) -> str:
     clean = " ".join((text or "").split())
     if not clean:
+        if file_names:
+            first = file_names[0]
+            return first if len(first) <= 46 else first[:45].rstrip() + "…"
         return "Bildanalyse" if has_images else "Neuer Chat"
     return clean if len(clean) <= 46 else clean[:45].rstrip() + "…"
 
 
+def _loads_list(raw: str | None) -> list[Any]:
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, list) else []
+    except Exception:  # noqa: BLE001
+        return []
+
+
 class AgentChatStore:
-    """Async persistent store for Agent chat histories in HA `.storage`."""
+    """Async SQLite store for Agent chat histories in HA `.storage`."""
 
     def __init__(self, hass: HomeAssistant) -> None:
-        self._store: Store[dict[str, Any]] = Store(
-            hass, _STORAGE_VERSION, _STORAGE_KEY
+        self._hass = hass
+        self._db_path = hass.config.path(".storage", f"{DOMAIN}_agent_chats.db")
+        self._legacy_store: Store[dict[str, Any]] = Store(
+            hass, _LEGACY_STORAGE_VERSION, _LEGACY_STORAGE_KEY
         )
         self._lock = asyncio.Lock()
-        self._loaded = False
-        self._chats: list[dict[str, Any]] = []
+        self._ready = False
 
-    async def _ensure_loaded(self) -> None:
-        if self._loaded:
+    def _connect(self) -> sqlite3.Connection:
+        Path(self._db_path).parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(self._db_path, timeout=15.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
+        conn.execute("PRAGMA foreign_keys=ON;")
+        return conn
+
+    def _init_schema_sync(self) -> int:
+        with self._connect() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS chats (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    auto_titled INTEGER NOT NULL DEFAULT 1,
+                    entry_id TEXT,
+                    memory INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_chats_updated
+                    ON chats(updated_at DESC);
+
+                CREATE TABLE IF NOT EXISTS messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    chat_id TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    text TEXT NOT NULL DEFAULT '',
+                    time TEXT NOT NULL,
+                    ephemeral INTEGER NOT NULL DEFAULT 0,
+                    seconds REAL,
+                    model TEXT,
+                    entry_title TEXT,
+                    tools_json TEXT NOT NULL DEFAULT '[]',
+                    safeguards_json TEXT NOT NULL DEFAULT '[]',
+                    images_json TEXT NOT NULL DEFAULT '[]',
+                    files_json TEXT NOT NULL DEFAULT '[]',
+                    FOREIGN KEY (chat_id) REFERENCES chats(id) ON DELETE CASCADE
+                );
+                CREATE INDEX IF NOT EXISTS idx_messages_chat
+                    ON messages(chat_id, id ASC);
+                """
+            )
+            cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(messages)").fetchall()
+            }
+            if "files_json" not in cols:
+                conn.execute(
+                    "ALTER TABLE messages ADD COLUMN files_json TEXT NOT NULL DEFAULT '[]'"
+                )
+            row = conn.execute("SELECT COUNT(*) AS cnt FROM chats").fetchone()
+            return int(row["cnt"]) if row else 0
+
+    def _import_legacy_sync(self, chats: list[dict[str, Any]]) -> None:
+        with self._connect() as conn:
+            for c in chats[:_MAX_CHATS]:
+                cid = str(c.get("id") or ulid_util.ulid_now())
+                now = _now_iso()
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO chats
+                        (id, title, auto_titled, entry_id, memory, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        cid,
+                        str(c.get("title") or "Neuer Chat")[:80],
+                        1 if c.get("auto_titled", True) else 0,
+                        c.get("entry_id"),
+                        1 if c.get("memory", True) else 0,
+                        str(c.get("created_at") or now),
+                        str(c.get("updated_at") or now),
+                    ),
+                )
+                for m in (c.get("messages") or [])[-_MAX_MESSAGES:]:
+                    conn.execute(
+                        """
+                        INSERT INTO messages (
+                            chat_id, role, text, time, ephemeral, seconds,
+                            model, entry_title, tools_json, safeguards_json,
+                            images_json, files_json
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            cid,
+                            str(m.get("role") or "user"),
+                            str(m.get("text") or ""),
+                            str(m.get("time") or now),
+                            1 if m.get("ephemeral") else 0,
+                            m.get("seconds"),
+                            m.get("model"),
+                            m.get("entry_title"),
+                            json.dumps(m.get("tools") or [], ensure_ascii=False),
+                            json.dumps(m.get("safeguards") or [], ensure_ascii=False),
+                            json.dumps(m.get("images") or [], ensure_ascii=False),
+                            json.dumps(m.get("files") or [], ensure_ascii=False),
+                        ),
+                    )
+
+    async def _ensure_ready(self) -> None:
+        if self._ready:
             return
-        data = await self._store.async_load()
-        if isinstance(data, dict) and isinstance(data.get("chats"), list):
-            self._chats = data["chats"]
-        else:
-            self._chats = []
-        self._loaded = True
+        count = await self._hass.async_add_executor_job(self._init_schema_sync)
+        if count == 0:
+            try:
+                legacy = await self._legacy_store.async_load()
+                if isinstance(legacy, dict) and isinstance(legacy.get("chats"), list) and legacy["chats"]:
+                    await self._hass.async_add_executor_job(
+                        self._import_legacy_sync, legacy["chats"]
+                    )
+                    _LOGGER.info(
+                        "Migrated %d AI Studio agent chats from JSON store to SQLite.",
+                        len(legacy["chats"]),
+                    )
+            except Exception as exc:  # noqa: BLE001
+                _LOGGER.debug("Legacy chat migration skipped: %s", exc)
+        self._ready = True
 
-    async def _save(self) -> None:
-        self._chats.sort(key=lambda c: c.get("updated_at", ""), reverse=True)
-        if len(self._chats) > _MAX_CHATS:
-            del self._chats[_MAX_CHATS:]
-        await self._store.async_save({"chats": self._chats})
+    def _list_sync(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    c.id, c.title, c.entry_id, c.memory,
+                    c.created_at, c.updated_at,
+                    COUNT(m.id) AS count
+                FROM chats c
+                LEFT JOIN messages m ON m.chat_id = c.id
+                GROUP BY c.id
+                ORDER BY c.updated_at DESC
+                LIMIT ?
+                """,
+                (_MAX_CHATS,),
+            ).fetchall()
+            return [
+                {
+                    "id": r["id"],
+                    "title": r["title"] or "Neuer Chat",
+                    "entry_id": r["entry_id"],
+                    "memory": bool(r["memory"]),
+                    "created_at": r["created_at"],
+                    "updated_at": r["updated_at"],
+                    "count": int(r["count"] or 0),
+                }
+                for r in rows
+            ]
 
-    @staticmethod
-    def _summary(chat: dict[str, Any]) -> dict[str, Any]:
-        msgs = chat.get("messages") or []
+    def _summary_sync(self, conn: sqlite3.Connection, chat_id: str) -> dict[str, Any] | None:
+        row = conn.execute(
+            """
+            SELECT
+                c.id, c.title, c.entry_id, c.memory,
+                c.created_at, c.updated_at,
+                COUNT(m.id) AS count
+            FROM chats c
+            LEFT JOIN messages m ON m.chat_id = c.id
+            WHERE c.id = ?
+            GROUP BY c.id
+            """,
+            (chat_id,),
+        ).fetchone()
+        if row is None:
+            return None
         return {
-            "id": chat["id"],
-            "title": chat.get("title") or "Neuer Chat",
-            "entry_id": chat.get("entry_id"),
-            "memory": bool(chat.get("memory", True)),
-            "created_at": chat.get("created_at"),
-            "updated_at": chat.get("updated_at"),
-            "count": len(msgs),
+            "id": row["id"],
+            "title": row["title"] or "Neuer Chat",
+            "entry_id": row["entry_id"],
+            "memory": bool(row["memory"]),
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+            "count": int(row["count"] or 0),
         }
 
-    def _find(self, chat_id: str) -> dict[str, Any] | None:
-        return next((c for c in self._chats if c.get("id") == chat_id), None)
+    def _get_sync(self, chat_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            chat = conn.execute(
+                "SELECT * FROM chats WHERE id = ?", (chat_id,)
+            ).fetchone()
+            if chat is None:
+                return None
+            msg_rows = conn.execute(
+                "SELECT * FROM messages WHERE chat_id = ? ORDER BY id ASC",
+                (chat_id,),
+            ).fetchall()
+            messages: list[dict[str, Any]] = []
+            for m in msg_rows:
+                item: dict[str, Any] = {
+                    "role": m["role"],
+                    "text": m["text"] or "",
+                    "time": m["time"],
+                    "ephemeral": bool(m["ephemeral"]),
+                }
+                if m["role"] == "user":
+                    item["images"] = _loads_list(m["images_json"])
+                    item["files"] = _loads_list(m["files_json"])
+                else:
+                    item["seconds"] = m["seconds"]
+                    item["model"] = m["model"] or ""
+                    item["entry_title"] = m["entry_title"] or ""
+                    item["tools"] = _loads_list(m["tools_json"])
+                    item["safeguards"] = _loads_list(m["safeguards_json"])
+                messages.append(item)
+            return {
+                "id": chat["id"],
+                "title": chat["title"] or "Neuer Chat",
+                "auto_titled": bool(chat["auto_titled"]),
+                "entry_id": chat["entry_id"],
+                "memory": bool(chat["memory"]),
+                "created_at": chat["created_at"],
+                "updated_at": chat["updated_at"],
+                "messages": messages,
+            }
+
+    def _create_sync(
+        self,
+        entry_id: str | None,
+        memory: bool,
+        title: str,
+    ) -> dict[str, Any]:
+        now = _now_iso()
+        chat_id = ulid_util.ulid_now()
+        clean_title = title.strip()[:80] or "Neuer Chat"
+        auto_titled = 0 if title.strip() else 1
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO chats
+                    (id, title, auto_titled, entry_id, memory, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    chat_id,
+                    clean_title,
+                    auto_titled,
+                    entry_id,
+                    1 if memory else 0,
+                    now,
+                    now,
+                ),
+            )
+            conn.execute(
+                """
+                DELETE FROM chats
+                WHERE id NOT IN (
+                    SELECT id FROM chats ORDER BY updated_at DESC LIMIT ?
+                )
+                """,
+                (_MAX_CHATS,),
+            )
+        return {
+            "id": chat_id,
+            "title": clean_title,
+            "auto_titled": bool(auto_titled),
+            "entry_id": entry_id,
+            "memory": bool(memory),
+            "created_at": now,
+            "updated_at": now,
+            "messages": [],
+        }
+
+    def _update_sync(
+        self,
+        chat_id: str,
+        title: str | None,
+        memory: bool | None,
+        entry_id: str | None,
+    ) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            existing = conn.execute(
+                "SELECT id FROM chats WHERE id = ?", (chat_id,)
+            ).fetchone()
+            if existing is None:
+                return None
+            sets: list[str] = ["updated_at = ?"]
+            params: list[Any] = [_now_iso()]
+            if title is not None and title.strip():
+                sets.append("title = ?")
+                params.append(title.strip()[:80])
+                sets.append("auto_titled = 0")
+            if memory is not None:
+                sets.append("memory = ?")
+                params.append(1 if memory else 0)
+            if entry_id is not None:
+                sets.append("entry_id = ?")
+                params.append(entry_id)
+            params.append(chat_id)
+            conn.execute(
+                f"UPDATE chats SET {', '.join(sets)} WHERE id = ?",
+                params,
+            )
+            return self._summary_sync(conn, chat_id)
+
+    def _delete_sync(self, chat_id: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM chats WHERE id = ?", (chat_id,))
+            return cur.rowcount > 0
+
+    def _append_message_sync(
+        self,
+        chat_id: str,
+        message: dict[str, Any],
+        entry_id: str | None,
+        memory: bool | None,
+    ) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            chat = conn.execute(
+                "SELECT id, title, auto_titled FROM chats WHERE id = ?",
+                (chat_id,),
+            ).fetchone()
+            if chat is None:
+                return None
+
+            conn.execute(
+                """
+                INSERT INTO messages (
+                    chat_id, role, text, time, ephemeral, seconds,
+                    model, entry_title, tools_json, safeguards_json,
+                    images_json, files_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    chat_id,
+                    str(message.get("role") or "user"),
+                    str(message.get("text") or ""),
+                    str(message.get("time") or _now_iso()),
+                    1 if message.get("ephemeral") else 0,
+                    message.get("seconds"),
+                    message.get("model"),
+                    message.get("entry_title"),
+                    json.dumps(message.get("tools") or [], ensure_ascii=False),
+                    json.dumps(message.get("safeguards") or [], ensure_ascii=False),
+                    json.dumps(message.get("images") or [], ensure_ascii=False),
+                    json.dumps(message.get("files") or [], ensure_ascii=False),
+                ),
+            )
+
+            conn.execute(
+                """
+                DELETE FROM messages
+                WHERE chat_id = ? AND id NOT IN (
+                    SELECT id FROM messages
+                    WHERE chat_id = ?
+                    ORDER BY id DESC
+                    LIMIT ?
+                )
+                """,
+                (chat_id, chat_id, _MAX_MESSAGES),
+            )
+
+            cnt_row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM messages WHERE chat_id = ?",
+                (chat_id,),
+            ).fetchone()
+            msg_count = int(cnt_row["cnt"]) if cnt_row else 1
+
+            sets: list[str] = ["updated_at = ?"]
+            params: list[Any] = [_now_iso()]
+
+            if (
+                message.get("role") == "user"
+                and (
+                    bool(chat["auto_titled"])
+                    or chat["title"] in ("Neuer Chat", "New Chat", "")
+                )
+                and msg_count <= 2
+            ):
+                file_names = [
+                    str(f.get("name"))
+                    for f in (message.get("files") or [])
+                    if isinstance(f, dict) and f.get("name")
+                ]
+                new_title = _auto_title(
+                    str(message.get("text") or ""),
+                    bool(message.get("images")),
+                    file_names,
+                )
+                sets.append("title = ?")
+                params.append(new_title)
+                sets.append("auto_titled = 0")
+
+            if entry_id is not None:
+                sets.append("entry_id = ?")
+                params.append(entry_id)
+            if memory is not None:
+                sets.append("memory = ?")
+                params.append(1 if memory else 0)
+
+            params.append(chat_id)
+            conn.execute(
+                f"UPDATE chats SET {', '.join(sets)} WHERE id = ?",
+                params,
+            )
+            return self._summary_sync(conn, chat_id)
 
     async def async_list(self) -> list[dict[str, Any]]:
         async with self._lock:
-            await self._ensure_loaded()
-            return [self._summary(c) for c in self._chats]
+            await self._ensure_ready()
+            return await self._hass.async_add_executor_job(self._list_sync)
 
     async def async_get(self, chat_id: str) -> dict[str, Any] | None:
         async with self._lock:
-            await self._ensure_loaded()
-            chat = self._find(chat_id)
-            return dict(chat) if chat is not None else None
+            await self._ensure_ready()
+            return await self._hass.async_add_executor_job(self._get_sync, chat_id)
 
     async def async_create(
         self,
@@ -120,21 +549,10 @@ class AgentChatStore:
         title: str = "",
     ) -> dict[str, Any]:
         async with self._lock:
-            await self._ensure_loaded()
-            now = _now_iso()
-            chat: dict[str, Any] = {
-                "id": ulid_util.ulid_now(),
-                "title": title.strip() or "Neuer Chat",
-                "auto_titled": not bool(title.strip()),
-                "entry_id": entry_id,
-                "memory": bool(memory),
-                "created_at": now,
-                "updated_at": now,
-                "messages": [],
-            }
-            self._chats.insert(0, chat)
-            await self._save()
-            return dict(chat)
+            await self._ensure_ready()
+            return await self._hass.async_add_executor_job(
+                self._create_sync, entry_id, memory, title
+            )
 
     async def async_update(
         self,
@@ -145,30 +563,15 @@ class AgentChatStore:
         entry_id: str | None = None,
     ) -> dict[str, Any] | None:
         async with self._lock:
-            await self._ensure_loaded()
-            chat = self._find(chat_id)
-            if chat is None:
-                return None
-            if title is not None and title.strip():
-                chat["title"] = title.strip()[:80]
-                chat["auto_titled"] = False
-            if memory is not None:
-                chat["memory"] = bool(memory)
-            if entry_id is not None:
-                chat["entry_id"] = entry_id
-            chat["updated_at"] = _now_iso()
-            await self._save()
-            return self._summary(chat)
+            await self._ensure_ready()
+            return await self._hass.async_add_executor_job(
+                self._update_sync, chat_id, title, memory, entry_id
+            )
 
     async def async_delete(self, chat_id: str) -> bool:
         async with self._lock:
-            await self._ensure_loaded()
-            before = len(self._chats)
-            self._chats = [c for c in self._chats if c.get("id") != chat_id]
-            if len(self._chats) == before:
-                return False
-            await self._save()
-            return True
+            await self._ensure_ready()
+            return await self._hass.async_add_executor_job(self._delete_sync, chat_id)
 
     async def async_append_message(
         self,
@@ -179,31 +582,10 @@ class AgentChatStore:
         memory: bool | None = None,
     ) -> dict[str, Any] | None:
         async with self._lock:
-            await self._ensure_loaded()
-            chat = self._find(chat_id)
-            if chat is None:
-                return None
-            msgs: list[dict[str, Any]] = chat.setdefault("messages", [])
-            msgs.append(message)
-            if len(msgs) > _MAX_MESSAGES:
-                del msgs[:-_MAX_MESSAGES]
-            if (
-                message.get("role") == "user"
-                and (chat.get("auto_titled", True) or chat.get("title") in ("Neuer Chat", "New Chat", ""))
-                and len(msgs) <= 2
-            ):
-                chat["title"] = _auto_title(
-                    str(message.get("text") or ""),
-                    bool(message.get("images")),
-                )
-                chat["auto_titled"] = False
-            if entry_id is not None:
-                chat["entry_id"] = entry_id
-            if memory is not None:
-                chat["memory"] = bool(memory)
-            chat["updated_at"] = _now_iso()
-            await self._save()
-            return self._summary(chat)
+            await self._ensure_ready()
+            return await self._hass.async_add_executor_job(
+                self._append_message_sync, chat_id, message, entry_id, memory
+            )
 
 
 def _get_store(hass: HomeAssistant) -> AgentChatStore:
@@ -317,6 +699,7 @@ async def ws_agent_delete(hass: HomeAssistant, connection, msg: dict[str, Any]) 
         vol.Optional("memory", default=True): bool,
         vol.Optional("language"): str,
         vol.Optional("images", default=[]): list,
+        vol.Optional("files", default=[]): list,
     }
 )
 @websocket_api.require_admin
@@ -337,8 +720,12 @@ async def ws_agent_send(hass: HomeAssistant, connection, msg: dict[str, Any]) ->
     raw_text = str(msg.get("text") or "").strip()
     raw_images: list[dict[str, Any]] = [
         img for img in (msg.get("images") or []) if isinstance(img, dict) and img.get("data")
-    ][:4]
-    if not raw_text and not raw_images:
+    ][:_MAX_IMAGES]
+    raw_files: list[dict[str, Any]] = [
+        f for f in (msg.get("files") or []) if isinstance(f, dict) and f.get("content")
+    ][:_MAX_FILES]
+
+    if not raw_text and not raw_images and not raw_files:
         connection.send_error(msg["id"], "empty", "Message is empty.")
         return
 
@@ -355,7 +742,7 @@ async def ws_agent_send(hass: HomeAssistant, connection, msg: dict[str, Any]) ->
     user_obj = getattr(connection, "user", None)
     user_id: str | None = getattr(user_obj, "id", None)
 
-    # Build attachments for the orchestrator (high-res) & compact thumbs for storage
+    # Image attachments (high-res to orchestrator, compact thumbs to SQLite)
     attachments: list[dict[str, Any]] = []
     thumbs: list[str] = []
     for img in raw_images:
@@ -370,12 +757,29 @@ async def ws_agent_send(hass: HomeAssistant, connection, msg: dict[str, Any]) ->
         if thumb.startswith("data:image/"):
             thumbs.append(thumb)
 
+    # Text / script / YAML file attachments (injected cleanly as code blocks)
+    stored_files: list[dict[str, Any]] = []
+    file_blocks: list[str] = []
+    for f in raw_files:
+        fname = Path(str(f.get("name") or "datei.txt")).name[:120]
+        content = str(f.get("content") or "").replace("\x00", "")
+        if not content.strip():
+            continue
+        if len(content) > _MAX_FILE_CHARS:
+            content = content[:_MAX_FILE_CHARS] + "\n\n[... Datei auf 120.000 Zeichen gekürzt ...]"
+        ext = Path(fname).suffix.lstrip(".").lower()
+        lang_hint = _EXT_LANG_MAP.get(ext, ext if ext.isalnum() else "")
+        size_bytes = int(f.get("size") or len(content.encode("utf-8", errors="ignore")))
+        stored_files.append({"name": fname, "size": size_bytes, "ext": ext})
+        file_blocks.append(f"### Datei: `{fname}`\n```{lang_hint}\n{content}\n```")
+
     user_msg = {
         "role": "user",
         "text": raw_text,
         "time": _now_iso(),
         "ephemeral": not memory_on,
         "images": thumbs,
+        "files": stored_files,
     }
     chat_summary = await store.async_append_message(
         chat_id,
@@ -384,14 +788,30 @@ async def ws_agent_send(hass: HomeAssistant, connection, msg: dict[str, Any]) ->
         memory=memory_on,
     )
 
-    # If Memory is OFF, prepend `[Chat]` so AI Core skips archiving this turn
     effective_text = raw_text
-    if not effective_text and attachments:
-        effective_text = (
-            "Bitte analysiere dieses Bild."
-            if lang.lower().startswith("de")
-            else "Please analyze this image."
-        )
+    if not effective_text:
+        if file_blocks and attachments:
+            effective_text = (
+                "Bitte analysiere die angehängten Dateien und Bilder."
+                if lang.lower().startswith("de")
+                else "Please analyze the attached files and images."
+            )
+        elif file_blocks:
+            effective_text = (
+                "Bitte analysiere die angehängte(n) Datei(en)."
+                if lang.lower().startswith("de")
+                else "Please analyze the attached file(s)."
+            )
+        elif attachments:
+            effective_text = (
+                "Bitte analysiere dieses Bild."
+                if lang.lower().startswith("de")
+                else "Please analyze this image."
+            )
+
+    if file_blocks:
+        effective_text = f"{effective_text}\n\n" + "\n\n".join(file_blocks)
+
     if not memory_on and not _CHAT_PREFIX_RE.match(effective_text):
         outgoing_text = f"[Chat] {effective_text}"
     else:
@@ -459,8 +879,13 @@ async def ws_agent_send(hass: HomeAssistant, connection, msg: dict[str, Any]) ->
 
             activity = data.get("activity")
             if activity is not None:
+                log_label = raw_text or (
+                    ", ".join(f["name"] for f in stored_files)
+                    if stored_files
+                    else "[Bild]"
+                )
                 activity.record(
-                    text=raw_text or "[Bild]",
+                    text=log_label,
                     reply=clean_reply,
                     seconds=elapsed,
                     device=None,
@@ -484,8 +909,13 @@ async def ws_agent_send(hass: HomeAssistant, connection, msg: dict[str, Any]) ->
             elapsed = round(time.monotonic() - started, 2)
             activity = data.get("activity")
             if activity is not None:
+                log_label = raw_text or (
+                    ", ".join(f["name"] for f in stored_files)
+                    if stored_files
+                    else "[Bild]"
+                )
                 activity.record(
-                    text=raw_text or "[Bild]",
+                    text=log_label,
                     reply=str(exc),
                     seconds=elapsed,
                     device=None,
