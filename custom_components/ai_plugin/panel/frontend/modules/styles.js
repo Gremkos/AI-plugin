@@ -1,5 +1,5 @@
 /*
- * AI Studio — Shadow DOM Stylesheet & Theme Tokens
+ * AI Studio — Stylesheet Module (Glass UI & Native HA Theme)
  */
 
 export const STYLE = `

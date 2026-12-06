@@ -1,1003 +1,931 @@
 /*
- * AI Studio — Home Assistant Sidebar Panel (<ai-studio-panel>)
- * Modular ES-Module Orchestrator
+ * AI Studio — Main Custom Element Panel (Modular Entrypoint)
  */
 
-import { TABS, esc, icon } from "./modules/utils.js";
 import { STYLE } from "./modules/styles.js";
-import { value, setEdit, scanModels, saveAll } from "./modules/forms.js";
 import {
-  viewStudio,
-  viewModel,
-  viewDialog,
-  viewVoice,
-  viewMemory,
-  viewTools,
-  addPreset,
-  mcpDirty,
+  THEME_KEY,
+  AGENT_MODE_KEY,
+  STRINGS,
+  TABS,
+  SUBTABS,
+  esc,
+  fmt,
+  deepEq,
+  strOf,
+  arrOf
+} from "./modules/utils.js";
+import { handleAiCoreAction } from "./modules/aicore.js";
+import {
+  tabDashboard,
+  tabModels,
+  tabMemory,
+  tabVoice,
+  tabTools,
+  tabSystem
 } from "./modules/tabs.js";
 import {
-  loadCoreStatus,
-  loadCoreDetails,
-  loadCoreMemory,
-  promptChipsHtml,
-  renderCoreLogsOnly,
-  handleCoreAction,
-} from "./modules/aicore.js";
-import {
-  viewAgent,
-  stopAgentStream,
+  initAgentState,
+  loadAgentChats,
+  selectAgentChat,
+  createNewAgentChat,
+  renameAgentChat,
+  deleteAgentChat,
+  toggleAgentMemory,
+  handleAgentFiles,
+  stopAgentMessage,
+  sendAgentMessage,
   scrollAgentBottom,
-  handleUploadFiles,
-  handleAgentKeyDown,
-  handleAgentInput,
-  handleAgentAction,
+  renderAgentWorkspace
 } from "./modules/agent.js";
+
+const NO_ENTRY_WS = new Set([
+  "ai_plugin/agent/list",
+  "ai_plugin/agent/get",
+  "ai_plugin/agent/new",
+  "ai_plugin/agent/rename",
+  "ai_plugin/agent/delete",
+  "ai_plugin/agent/stop",
+  "ai_plugin/agent/set_memory",
+  "ai_plugin/agent/settings/get",
+  "ai_plugin/agent/settings/set"
+]);
 
 class AIStudioPanel extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
-
-    // Core HA & Entry State
     this._hass = null;
-    this._entries = [];
-    this._entryId = null;
-    this._tab = "studio";
-    this._theme = localStorage.getItem("ai_studio_theme") || "studio";
-    this._busy = false;
-
-    // Plugin Telemetry & Settings State
-    this._status = null;
-    this._settings = null;
-    this._edits = {};
-    this._errors = {};
-    this._models = null;
-    this._modelsError = null;
-    this._modelOpen = false;
-
-    // Voice & Plugin Memory State
-    this._voice = null;
-    this._enrollFor = null;
-    this._memory = null;
-    this._factEdit = null;
-    this._diaryEdit = null;
-
-    // MCP State
-    this._mcp = null;
-    this._mcpEdit = null;
-    this._mcpErrors = null;
-    this._presetPick = null;
-
-    // AI Core Bridge State
-    this._coreStatus = null;
-    this._coreSub = "config";
-    this._coreConfig = null;
-    this._coreModels = [];
-    this._coreSecrets = {};
-    this._coreLogs = [];
-    this._coreTestResult = null;
-    this._coreRestartFields = [];
-    this._rotatedKey = null;
-    this._coreManifest = null;
-    this._logLevel = "ALL";
-    this._logFilter = "";
-
-    // Unified Memory Subtab State
-    this._memSub = "core_buffer";
-    this._coreMemSearch = "";
-    this._coreBufFilter = "all";
-    this._coreMemData = null;
-    this._coreMemError = null;
-    this._coreMemReqId = 0;
-    this._memSearchTimer = null;
-
-    // Agent Chat Workspace State
-    this._agentMode = false;
-    this._agentLoaded = false;
-    this._agentChats = [];
-    this._agentChat = null;
-    this._agentMemory = true;
-    this._agentDraft = "";
-    this._agentPendingImgs = [];
-    this._agentPendingFiles = [];
-    this._agentStreaming = false;
-    this._agentStreamText = "";
-    this._agentUnsub = null;
-    this._agentSideOpen = false;
-    this._agentSettings = null;
-    this._renameChatId = null;
-    this._codeBlocks = [];
-
-    // Timers & Modals
-    this._pollTimer = null;
+    this.narrow = false;
+    this.entries = [];
+    this.entryId = null;
+    this.state = null;
+    this.saved = {};
+    this.draft = {};
+    this.errors = {};
+    this.revealed = {};
+    this.tab = "dashboard";
+    this.sub = {
+      models: "llm",
+      memory: "facts",
+      voice: "pipeline",
+      tools: "builtin",
+      system: "actions"
+    };
+    this.busy = false;
+    this.modelOpen = null;
+    this.modelFilter = false;
+    this.factFilter = "";
+    this.graphFilter = "";
+    this.newFactOwner = "User";
+    this.logLevel = "ALL";
+    this.logFilter = "";
+    this.toastMsg = null;
+    this.toastBad = false;
     this._toastTimer = null;
-    this._confirmResolve = null;
+    this._confirmRes = null;
+    this.confirmModal = null;
 
-    this._initDom();
+    this.theme = localStorage.getItem(THEME_KEY) || "glass";
+    this.agentMode = localStorage.getItem(AGENT_MODE_KEY) === "1";
+    initAgentState(this);
   }
 
-  // ── Home Assistant Properties & Lifecycle ──────────────────────────────
-
-  set hass(hass) {
-    const first = !this._hass;
-    this._hass = hass;
+  set hass(val) {
+    const first = !this._hass && Boolean(val);
+    this._hass = val;
     if (first) {
-      this._applyTheme(this._theme, true);
-      this._render();
-      this._loadAll();
+      this._bootstrap();
     }
+  }
+
+  get hass() {
+    return this._hass;
   }
 
   set narrow(val) {
-    this.toggleAttribute("narrow", Boolean(val));
+    this._narrow = Boolean(val);
+    if (this._narrow) this.setAttribute("narrow", "");
+    else this.removeAttribute("narrow");
+  }
+
+  get narrow() {
+    return this._narrow;
+  }
+
+  get lang() {
+    const l = this._hass?.language || navigator.language || "en";
+    return l.toLowerCase().startsWith("de") ? "de" : "en";
+  }
+
+  t(key) {
+    return STRINGS[this.lang]?.[key] || STRINGS.en[key] || key;
   }
 
   connectedCallback() {
-    this._pollTimer = setInterval(() => this._poll(), 5000);
+    this._applyHostAttrs();
+    this.render();
+    if (this._hass && !this.state) {
+      this._bootstrap();
+    }
   }
 
   disconnectedCallback() {
-    if (this._pollTimer) {
-      clearInterval(this._pollTimer);
-      this._pollTimer = null;
-    }
-    stopAgentStream(this);
-  }
-
-  // ── Localization, Theme & Status Helpers ───────────────────────────────
-
-  _isDe() {
-    return String(this._hass?.language || "de").toLowerCase().startsWith("de");
-  }
-
-  _t(de, en) {
-    return this._isDe() ? de : en;
-  }
-
-  _applyTheme(theme, skipSave = false) {
-    const mode = theme === "home_assistant" ? "home_assistant" : "studio";
-    this._theme = mode;
-    localStorage.setItem("ai_studio_theme", mode);
-    if (mode === "home_assistant") this.setAttribute("theme", "home_assistant");
-    else this.removeAttribute("theme");
-    const btn = this.shadowRoot?.getElementById("hdr-theme-btn");
-    if (btn) {
-      btn.textContent = mode === "home_assistant" ? "HA Theme" : "Studio Glass";
-    }
-    if (!skipSave && this._settings?.system_fallback) {
-      setEdit(this, "system_fallback", "panel_theme", mode);
+    if (typeof this._agentUnsub === "function") {
+      try {
+        this._agentUnsub();
+      } catch {
+        // ignore
+      }
+      this._agentUnsub = null;
     }
   }
 
-  _coreEnabled() {
-    const v = value(this, "ai_core", "ai_core_enabled");
-    if (v !== undefined) return Boolean(v);
-    return Boolean(this._coreStatus?.enabled);
+  _applyHostAttrs() {
+    if (this.theme === "home_assistant") {
+      this.setAttribute("theme", "home_assistant");
+    } else {
+      this.removeAttribute("theme");
+    }
+    if (this.agentMode) {
+      this.setAttribute("agent-mode", "");
+    } else {
+      this.removeAttribute("agent-mode");
+    }
   }
 
-  _health() {
-    const s = this._status;
-    if (!s || s.error) return ["bad", this._t("Offline", "Offline")];
-    const h = s.health || {};
-    if (!h.reachable) return ["bad", this._t("Server offline", "Server unreachable")];
-    if (h.model_listed === false) return ["warn", this._t("Modell fehlt", "Model missing")];
-    if (h.ollama && !h.ollama.loaded) return ["cyan", this._t("Bereit (kalt)", "Ready (cold)")];
-    return ["ok", this._t("Verbunden", "Connected")];
-  }
-
-  _mcpDirty() {
-    return mcpDirty(this);
-  }
-
-  _dirty() {
-    return Object.keys(this._edits).length > 0 || this._mcpDirty();
-  }
-
-  _tabDirty(tabId) {
-    const map = {
-      aicore: ["ai_core"],
-      model: ["provider", "llm_settings"],
-      dialog: ["vision_audio", "system_fallback"],
-      voice: ["voice"],
-      memory: ["memory"],
-      tools: ["tools", "web_search", "admin_mcp"],
-    };
-    if (tabId === "tools" && this._mcpDirty()) return true;
-    return (map[tabId] || []).some((sid) => this._edits[sid] && Object.keys(this._edits[sid]).length > 0);
-  }
-
-  // ── WebSocket Helper ───────────────────────────────────────────────────
-
-  async _ws(type, data = {}) {
+  async _ws(type, payload = {}) {
     if (!this._hass) throw new Error("Home Assistant connection not ready");
-    const payload = { type, ...data };
-    if (this._entryId && !("entry_id" in payload)) {
-      payload.entry_id = this._entryId;
+    const msg = { type, ...payload };
+    if (this.entryId && !NO_ENTRY_WS.has(type) && msg.entry_id === undefined) {
+      msg.entry_id = this.entryId;
     }
-    return this._hass.callWS(payload);
+    return this._hass.callWS(msg);
   }
 
-  // ── Data Loading & Background Polling ──────────────────────────────────
-
-  async _loadAll() {
-    if (!this._hass) return;
+  async _bootstrap() {
     try {
-      const ent = await this._hass.callWS({ type: "ai_plugin/entries" });
-      this._entries = ent.entries || [];
-      if (!this._entryId || !this._entries.some((e) => e.entry_id === this._entryId)) {
-        const loaded = this._entries.find((e) => e.loaded) || this._entries[0];
-        this._entryId = loaded ? loaded.entry_id : null;
+      const res = await this._hass.callWS({ type: "ai_plugin/studio/entries" });
+      this.entries = arrOf(res?.entries);
+      if (!this.entryId && this.entries.length) {
+        this.entryId = this.entries[0].entry_id;
       }
-    } catch (_e) {
-      /* single-entry fallback */
-    }
-
-    await Promise.all([
-      this._loadStatus(),
-      this._loadSettings(),
-      loadCoreStatus(this),
-    ]);
-
-    if (!this._coreEnabled() && this._memSub !== "plugin") {
-      this._memSub = "plugin";
-    }
-
-    this._render();
-    await this._loadTabData();
-  }
-
-  async _loadStatus(recheck = false) {
-    try {
-      this._status = await this._ws("ai_plugin/status", recheck ? { recheck: true } : {});
-    } catch (e) {
-      this._status = { error: e.message || String(e) };
-    }
-  }
-
-  async _loadSettings() {
-    try {
-      const r = await this._ws("ai_plugin/settings", { language: this._hass.language });
-      this._settings = r.sections || {};
-      const savedTheme = this._settings.system_fallback?.values?.panel_theme;
-      if (savedTheme && !this._edits.system_fallback?.panel_theme) {
-        this._applyTheme(savedTheme, true);
-      }
-    } catch (e) {
-      this._toast(e.message || String(e), true);
-    }
-  }
-
-  async _loadMemory() {
-    try {
-      this._memory = await this._ws("ai_plugin/memory");
-    } catch (e) {
-      this._toast(e.message || String(e), true);
-    }
-  }
-
-  async _loadTabData() {
-    if (this._agentMode) return;
-    if (this._tab === "aicore") {
-      await loadCoreDetails(this);
-    } else if (this._tab === "voice") {
-      try {
-        this._voice = await this._ws("ai_plugin/voice");
-      } catch (e) {
-        this._voice = { enabled: false, error: e.message || String(e), people: [], satellites: [] };
-      }
-      this._renderMain();
-    } else if (this._tab === "memory") {
-      if (this._memSub === "plugin") {
-        await this._loadMemory();
-        this._renderMain();
+      if (this.entryId) {
+        await this.loadState();
       } else {
-        await loadCoreMemory(this);
+        this.state = { empty: true };
+        this.render();
       }
-    } else if (this._tab === "tools") {
+      if (this.agentMode) {
+        await loadAgentChats(this);
+      }
+    } catch (err) {
+      // Fallback: try direct state fetch without entries endpoint
       try {
-        this._mcp = await this._ws("ai_plugin/mcp");
-        if (!this._mcpEdit) {
-          this._mcpEdit = JSON.parse(JSON.stringify(this._mcp.servers || []));
-        }
-      } catch (e) {
-        this._toast(e.message || String(e), true);
-      }
-      this._renderMain();
-    }
-  }
-
-  async _poll() {
-    if (!this._hass || document.hidden || this._busy) return;
-    if (this._agentMode) return;
-
-    if (this._tab === "studio") {
-      await Promise.all([this._loadStatus(), loadCoreStatus(this)]);
-      this._renderHeaderStatus();
-      // Nur neu zeichnen, wenn gerade kein Input im Studio aktiv fokussiert ist
-      if (!this.shadowRoot.activeElement || this.shadowRoot.activeElement === document.body) {
-        this._renderMain();
-      }
-    } else if (this._tab === "aicore" && this._coreSub === "logs" && this._coreStatus?.online) {
-      try {
-        const r = await this._ws("ai_plugin/core/logs", { limit: 180 });
-        this._coreLogs = r.entries || [];
-        renderCoreLogsOnly(this);
-      } catch (_e) {
-        /* ignore transient poll error */
+        await this.loadState();
+        if (this.agentMode) await loadAgentChats(this);
+      } catch (e2) {
+        this.state = { error: err?.message || e2?.message || String(err) };
+        this.render();
       }
     }
   }
 
-  // ── UI Feedback: Toast & Confirm Modal ─────────────────────────────────
+  async loadState(keepDraft = false) {
+    const res = await this._ws("ai_plugin/studio/state", {});
+    this.state = res || {};
+    if (!this.entryId && res?.entry_id) {
+      this.entryId = res.entry_id;
+    }
+    const opts = structuredClone(res?.options || res?.config || {});
+    if (!Array.isArray(opts.mcp_servers)) opts.mcp_servers = [];
+    this.saved = structuredClone(opts);
+    if (!keepDraft) {
+      this.draft = structuredClone(opts);
+      this.errors = {};
+    }
+    this.render();
+  }
 
-  _toast(msg, isBad = false) {
-    const slot = this.shadowRoot.getElementById("toast-slot");
-    if (!slot) return;
-    slot.innerHTML = `<div class="toast ${isBad ? "bad" : ""}">${esc(msg)}</div>`;
-    if (this._toastTimer) clearTimeout(this._toastTimer);
+  hasDirty() {
+    return !deepEq(this.draft, this.saved);
+  }
+
+  toast(msg, bad = false) {
+    this.toastMsg = msg;
+    this.toastBad = Boolean(bad);
+    clearTimeout(this._toastTimer);
     this._toastTimer = setTimeout(() => {
-      if (slot) slot.innerHTML = "";
-    }, 4200);
+      this.toastMsg = null;
+      this.render();
+    }, 3800);
+    this.render();
   }
 
-  _confirm(title, body, okLabel = "OK", isDanger = false) {
+  confirm(title, message) {
     return new Promise((resolve) => {
-      this._confirmResolve = resolve;
-      const slot = this.shadowRoot.getElementById("modal-slot");
-      slot.innerHTML = `
-        <div class="overlay">
-          <div class="modal">
-            <h3>${esc(title)}</h3>
-            <div class="small" style="font-size:13px; line-height:1.5;">${esc(body)}</div>
-            <div class="row" style="justify-content:flex-end;">
-              <button type="button" class="btn ghost sm" data-act="confirm-cancel">${this._t("Abbrechen", "Cancel")}</button>
-              <button type="button" class="btn ${isDanger ? "danger" : ""} sm" data-act="confirm-ok">${esc(okLabel)}</button>
-            </div>
-          </div>
-        </div>`;
+      this._confirmRes = resolve;
+      this.confirmModal = {
+        title: title || this.t("confirmDefault"),
+        message: message || this.t("confirmMsg")
+      };
+      this.render();
     });
   }
 
-  // ── DOM Scaffolding & Rendering ────────────────────────────────────────
-
-  _initDom() {
-    this.shadowRoot.innerHTML = `
-      <style>${STYLE}</style>
-      <div class="page-wrap">
-        <header>
-          <button type="button" class="menu" data-act="menu" aria-label="Menu">${icon("M3 6h18M3 12h18M3 18h18", 20)}</button>
-          <div class="brand-mark">AI</div>
-          <div class="brand">
-            <h1>AI Studio</h1>
-            <small id="hdr-sub">Home Assistant · AI Plugin &amp; AI Core</small>
-          </div>
-          <div class="hspace"></div>
-          <div class="row wrap" id="hdr-status"></div>
-          <button type="button" class="pill theme-btn" id="hdr-theme-btn" data-act="toggle-theme" title="Theme wechseln">Studio Glass</button>
-          <button type="button" class="pill agent-btn" id="hdr-agent-btn" data-act="toggle-agent">Agent Chat</button>
-        </header>
-        <nav id="main-nav"></nav>
-        <main id="main-body"></main>
-      </div>
-      <div id="save-slot"></div>
-      <div id="toast-slot"></div>
-      <div id="modal-slot"></div>
-    `;
-    this._bindEvents();
+  _resolveConfirm(val) {
+    const fn = this._confirmRes;
+    this._confirmRes = null;
+    this.confirmModal = null;
+    this.render();
+    if (fn) fn(Boolean(val));
   }
 
-  _render() {
-    this._renderHeaderStatus();
-    this._renderAgentButton();
-    this._renderNav();
-    this._renderMain();
-    this._renderSaveBar();
+  toggleTheme() {
+    this.theme = this.theme === "glass" ? "home_assistant" : "glass";
+    localStorage.setItem(THEME_KEY, this.theme);
+    this._applyHostAttrs();
+    this.toast(
+      this.theme === "home_assistant"
+        ? this.t("themeSwitchedHa")
+        : this.t("themeSwitchedGlass")
+    );
   }
 
-  _renderHeaderStatus() {
-    const sub = this.shadowRoot.getElementById("hdr-sub");
-    if (sub && this._status?.model) {
-      sub.textContent = `${this._status.model}${this._status.server ? ` · ${this._status.server}` : ""}`;
+  async toggleAgentMode(force = null) {
+    this.agentMode = force !== null ? Boolean(force) : !this.agentMode;
+    localStorage.setItem(AGENT_MODE_KEY, this.agentMode ? "1" : "0");
+    this._applyHostAttrs();
+    this.render();
+    if (this.agentMode) {
+      await loadAgentChats(this);
+      scrollAgentBottom(this);
     }
+  }
 
-    const slot = this.shadowRoot.getElementById("hdr-status");
-    if (!slot) return;
-
-    const [cls, text] = this._health();
-    const cs = this._coreStatus;
-    let corePill = "";
-    if (this._coreEnabled()) {
-      const cCls = cs?.online ? "ok" : "warn";
-      const cTxt = cs?.online ? "AI Core" : "Core offline";
-      corePill = `<span class="pill"><span class="dot ${cCls}"></span>${esc(cTxt)}</span>`;
+  async saveOptions() {
+    if (!this.hasDirty()) {
+      this.toast(this.t("noChanges"));
+      return;
     }
-
-    const entrySelect =
-      this._entries.length > 1
-        ? `<select class="entry" data-act="entrypick">${this._entries
-            .map((e) => `<option value="${esc(e.entry_id)}" ${e.entry_id === this._entryId ? "selected" : ""}>${esc(e.title)}</option>`)
-            .join("")}</select>`
-        : "";
-
-    slot.innerHTML = `
-      <span class="pill"><span class="dot ${cls}"></span>${esc(text)}</span>
-      ${corePill}
-      ${entrySelect}
-    `;
+    this.busy = true;
+    this.errors = {};
+    this.render();
+    try {
+      const res = await this._ws("ai_plugin/studio/save", {
+        options: this.draft
+      });
+      if (res?.errors && Object.keys(res.errors).length) {
+        this.errors = res.errors;
+        this.toast(this.t("saveFailed"), true);
+      } else {
+        this.saved = structuredClone(this.draft);
+        this.toast(this.t("saved"));
+        await this.loadState(false);
+      }
+    } catch (err) {
+      this.toast(err?.message || this.t("saveFailed"), true);
+    } finally {
+      this.busy = false;
+      this.render();
+    }
   }
 
-  _renderAgentButton() {
-    const btn = this.shadowRoot.getElementById("hdr-agent-btn");
-    if (!btn) return;
-    btn.classList.toggle("on", this._agentMode);
-    btn.innerHTML = this._agentMode
-      ? `${icon("M19 12H5M12 19l-7-7 7-7", 14)} ${this._t("Zurück zum Studio", "Back to Studio")}`
-      : `${icon("M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z", 14)} Agent Chat`;
+  discardOptions() {
+    this.draft = structuredClone(this.saved);
+    this.errors = {};
+    this.render();
   }
 
-  _renderNav() {
-    const nav = this.shadowRoot.getElementById("main-nav");
-    if (!nav) return;
-    nav.innerHTML = TABS.map(
-      (t) => `<button type="button" data-tab="${t.id}" class="${this._tab === t.id ? "on" : ""}">
-        ${icon(t.icon, 16)}
-        <span>${esc(t.label)}</span>
-        ${this._tabDirty(t.id) ? `<span class="badge"></span>` : ""}
-      </button>`
-    ).join("");
-  }
+  async _handleAction(act, el) {
+    if (await handleAiCoreAction(this, act)) return;
 
-  _renderMain() {
-    const main = this.shadowRoot.getElementById("main-body");
-    if (!main) return;
-    this._codeBlocks = [];
+    const de = this.lang === "de";
 
-    if (this._agentMode) {
-      main.innerHTML = viewAgent(this);
+    if (act === "toggle-theme") {
+      this.toggleTheme();
+      return;
+    }
+    if (act === "toggle-agent") {
+      await this.toggleAgentMode();
+      return;
+    }
+    if (act === "save") {
+      await this.saveOptions();
+      return;
+    }
+    if (act === "discard") {
+      this.discardOptions();
+      return;
+    }
+    if (act === "reveal") {
+      const k = el.dataset.k;
+      this.revealed[k] = !this.revealed[k];
+      this.render();
+      return;
+    }
+    if (act === "combo") {
+      const k = el.dataset.k;
+      this.modelOpen = this.modelOpen === k ? null : k;
+      this.modelFilter = false;
+      this.render();
       return;
     }
 
-    if (this._tab === "studio") main.innerHTML = viewStudio(this);
-    else if (this._tab === "aicore") main.innerHTML = viewAICore(this);
-    else if (this._tab === "model") main.innerHTML = viewModel(this);
-    else if (this._tab === "dialog") main.innerHTML = viewDialog(this);
-    else if (this._tab === "voice") main.innerHTML = viewVoice(this);
-    else if (this._tab === "memory") main.innerHTML = viewMemory(this);
-    else if (this._tab === "tools") main.innerHTML = viewTools(this);
-  }
-
-  _renderSaveBar() {
-    const slot = this.shadowRoot.getElementById("save-slot");
-    if (!slot) return;
-    if (!this._dirty() || this._agentMode) {
-      slot.innerHTML = "";
+    // Agent actions
+    if (act === "agent-new") return createNewAgentChat(this);
+    if (act === "agent-side") {
+      this.agentSideOpen = !this.agentSideOpen;
+      this.render();
       return;
     }
-    slot.innerHTML = `
-      <div class="savebar">
-        <span>● ${this._t("Ungespeicherte Änderungen", "Unsaved changes")}</span>
-        <button type="button" class="btn ghost sm" data-act="discard" ${this._busy ? "disabled" : ""}>${this._t("Verwerfen", "Discard")}</button>
-        <button type="button" class="btn sm" data-act="save" ${this._busy ? "disabled" : ""}>${this._busy ? this._t("Speichere…", "Saving…") : this._t("Speichern & Anwenden", "Save & Apply")}</button>
-      </div>`;
-  }
+    if (act === "agent-attach") {
+      this.shadowRoot?.getElementById("agent-file-input")?.click();
+      return;
+    }
+    if (act === "agent-send") return sendAgentMessage(this);
+    if (act === "agent-stop") return stopAgentMessage(this);
 
-  // ── Event Delegation ───────────────────────────────────────────────────
+    // MCP mutations in draft
+    if (act === "mcp-add") {
+      const list = arrOf(this.draft.mcp_servers);
+      this.draft.mcp_servers = [
+        ...list,
+        { command: "", args: [], env: {}, disabled: false }
+      ];
+      this.render();
+      return;
+    }
+    if (act === "mcp-del") {
+      const i = Number(el.dataset.i);
+      this.draft.mcp_servers = arrOf(this.draft.mcp_servers).filter((_, idx) => idx !== i);
+      this.render();
+      return;
+    }
+    if (act === "env-add") {
+      const i = Number(el.dataset.i);
+      const list = structuredClone(arrOf(this.draft.mcp_servers));
+      if (list[i]) {
+        list[i].env ||= {};
+        let k = "NEW_VAR";
+        let n = 1;
+        while (k in list[i].env) k = `NEW_VAR_${++n}`;
+        list[i].env[k] = "";
+        this.draft.mcp_servers = list;
+        this.render();
+      }
+      return;
+    }
+    if (act === "env-del") {
+      const i = Number(el.dataset.i);
+      const ek = el.dataset.ek;
+      const list = structuredClone(arrOf(this.draft.mcp_servers));
+      if (list[i]?.env) {
+        delete list[i].env[ek];
+        this.draft.mcp_servers = list;
+        this.render();
+      }
+      return;
+    }
+
+    // Backend WS actions
+    this.busy = true;
+    this.render();
+    try {
+      if (act === "rescan") {
+        const res = await this._ws("ai_plugin/studio/models", {});
+        if (this.state && res?.models) this.state.models = res.models;
+        this.toast(
+          de
+            ? `${arrOf(res?.models).length} Modelle gefunden.`
+            : `Found ${arrOf(res?.models).length} models.`
+        );
+      } else if (act === "reload") {
+        await this._ws("ai_plugin/studio/reload", {});
+        this.toast(this.t("reloaded"));
+        await this.loadState(true);
+      } else if (act === "reindex") {
+        await this._ws("ai_plugin/studio/reindex", {});
+        this.toast(de ? "Suchindex neu aufgebaut." : "Search index rebuilt.");
+      } else if (act === "mcp-reload") {
+        await this._ws("ai_plugin/studio/mcp_reload", {});
+        this.toast(this.t("reloaded"));
+        await this.loadState(true);
+      } else if (act === "fact-add") {
+        const ownerEl = this.shadowRoot?.getElementById("new-fact-owner");
+        const textEl = this.shadowRoot?.getElementById("new-fact-text");
+        const owner = strOf(ownerEl?.value, "User").trim() || "User";
+        const fact = strOf(textEl?.value).trim();
+        this.newFactOwner = owner;
+        if (fact) {
+          await this._ws("ai_plugin/studio/fact_add", { owner, fact });
+          if (textEl) textEl.value = "";
+          await this.loadState(true);
+        }
+      } else if (act === "fact-del") {
+        await this._ws("ai_plugin/studio/fact_delete", { id: el.dataset.id });
+        await this.loadState(true);
+      } else if (act === "graph-add") {
+        const sEl = this.shadowRoot?.getElementById("new-tr-s");
+        const pEl = this.shadowRoot?.getElementById("new-tr-p");
+        const oEl = this.shadowRoot?.getElementById("new-tr-o");
+        const subject = strOf(sEl?.value).trim();
+        const predicate = strOf(pEl?.value).trim();
+        const object = strOf(oEl?.value).trim();
+        if (subject && predicate && object) {
+          await this._ws("ai_plugin/studio/graph_add", { subject, predicate, object });
+          if (sEl) sEl.value = "";
+          if (pEl) pEl.value = "";
+          if (oEl) oEl.value = "";
+          await this.loadState(true);
+        }
+      } else if (act === "graph-del") {
+        await this._ws("ai_plugin/studio/graph_delete", { id: el.dataset.id });
+        await this.loadState(true);
+      } else if (act === "diary-run") {
+        await this._ws("ai_plugin/studio/diary_run", {});
+        this.toast(de ? "Tagebuch erstellt." : "Diary entry created.");
+        await this.loadState(true);
+      } else if (act === "diary-del") {
+        await this._ws("ai_plugin/studio/diary_delete", { id: el.dataset.id });
+        await this.loadState(true);
+      } else if (act === "history-clear") {
+        const ok = await this.confirm(
+          de ? "Verlauf leeren" : "Clear History",
+          de ? "Kurzzeit-Gesprächsverlauf wirklich löschen?" : "Clear short-term conversation buffer?"
+        );
+        if (ok) {
+          await this._ws("ai_plugin/studio/history_clear", {});
+          this.toast(this.t("cleared"));
+          await this.loadState(true);
+        }
+      } else if (act === "speaker-del") {
+        await this._ws("ai_plugin/studio/speaker_delete", { name: el.dataset.name });
+        await this.loadState(true);
+      } else if (act === "face-del") {
+        await this._ws("ai_plugin/studio/face_delete", { name: el.dataset.name });
+        await this.loadState(true);
+      } else if (act === "logs-refresh") {
+        await this.loadState(true);
+      } else if (act === "logs-clear") {
+        await this._ws("ai_plugin/studio/logs_clear", {});
+        this.toast(this.t("cleared"));
+        await this.loadState(true);
+      } else if (act === "export") {
+        const data = await this._ws("ai_plugin/studio/export", {});
+        const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `ai-studio-backup-${new Date().toISOString().slice(0, 10)}.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+        this.toast(this.t("exported"));
+      } else if (act === "import-trigger") {
+        this.shadowRoot?.getElementById("import-file")?.click();
+      } else if (act === "reset-defaults") {
+        const ok = await this.confirm(
+          de ? "Werkseinstellungen" : "Reset Defaults",
+          de ? "Alle Einstellungen auf Standard zurücksetzen?" : "Reset all options to defaults?"
+        );
+        if (ok) {
+          await this._ws("ai_plugin/studio/reset", {});
+          this.toast(this.t("saved"));
+          await this.loadState(false);
+        }
+      }
+    } catch (err) {
+      this.toast(err?.message || String(err), true);
+    } finally {
+      this.busy = false;
+      this.render();
+    }
+  }
 
   _bindEvents() {
     const root = this.shadowRoot;
+    if (!root) return;
 
-    // Click Events
-    root.addEventListener("click", async (e) => {
-      const tabBtn = e.target.closest("[data-tab]");
+    root.addEventListener("click", (e) => {
+      const target = e.target;
+      if (!(target instanceof Element)) return;
+
+      // Close open model dropdown on outside click
+      if (this.modelOpen && !target.closest(".combo")) {
+        this.modelOpen = null;
+        this.render();
+      }
+
+      const copyBtn = target.closest("[data-copy]");
+      if (copyBtn) {
+        const code = decodeURIComponent(copyBtn.dataset.copy || "");
+        navigator.clipboard?.writeText(code);
+        this.toast(this.t("agentCopied"));
+        return;
+      }
+
+      const pick = target.closest("[data-model-pick]");
+      if (pick) {
+        const k = pick.dataset.modelPick;
+        this.draft[k] = pick.dataset.val;
+        this.modelOpen = null;
+        this.render();
+        return;
+      }
+
+      const tabBtn = target.closest("[data-nav]");
       if (tabBtn) {
-        this._tab = tabBtn.dataset.tab;
-        this._renderNav();
-        this._renderMain();
-        await this._loadTabData();
+        this.tab = tabBtn.dataset.nav;
+        this.render();
         return;
       }
 
-      const coreSubBtn = e.target.closest("[data-coresub]");
-      if (coreSubBtn) {
-        this._coreSub = coreSubBtn.dataset.coresub;
-        this._renderMain();
-        await loadCoreDetails(this);
+      const subBtn = target.closest("[data-sub]");
+      if (subBtn) {
+        this.sub[subBtn.dataset.tab] = subBtn.dataset.sub;
+        this.render();
         return;
       }
 
-      const memSubBtn = e.target.closest("[data-memsub]");
-      if (memSubBtn) {
-        this._memSub = memSubBtn.dataset.memsub;
-        this._coreMemData = null;
-        this._coreMemError = null;
-        this._renderMain();
-        if (this._memSub === "plugin") {
-          await this._loadMemory();
-          this._renderMain();
-        } else {
-          await loadCoreMemory(this);
-        }
+      const confirmBtn = target.closest("[data-confirm]");
+      if (confirmBtn) {
+        this._resolveConfirm(confirmBtn.dataset.confirm === "1");
         return;
       }
 
-      const actEl = e.target.closest("[data-act]");
-      if (!actEl) return;
-      const act = actEl.dataset.act;
-
-      // Delegate to Agent & AI Core handlers first
-      if (await handleAgentAction(this, act, actEl, e)) return;
-      if (await handleCoreAction(this, act, actEl)) return;
-
-      // Confirm Modal
-      if (act === "confirm-ok" || act === "confirm-cancel") {
-        const slot = this.shadowRoot.getElementById("modal-slot");
-        if (slot) slot.innerHTML = "";
-        if (this._confirmResolve) {
-          this._confirmResolve(act === "confirm-ok");
-          this._confirmResolve = null;
-        }
+      // Agent chat sidebar & attachments
+      const rmImg = target.closest("[data-agent-rm-img]");
+      if (rmImg) {
+        const idx = Number(rmImg.dataset.agentRmImg);
+        this.agentImages = this.agentImages.filter((_, i) => i !== idx);
+        this.render();
+        return;
+      }
+      const rmFile = target.closest("[data-agent-rm-file]");
+      if (rmFile) {
+        const idx = Number(rmFile.dataset.agentRmFile);
+        this.agentFiles = this.agentFiles.filter((_, i) => i !== idx);
+        this.render();
+        return;
+      }
+      const renBtn = target.closest("[data-agent-rename]");
+      if (renBtn) {
+        e.stopPropagation();
+        renameAgentChat(this, renBtn.dataset.agentRename);
+        return;
+      }
+      const delBtn = target.closest("[data-agent-del]");
+      if (delBtn) {
+        e.stopPropagation();
+        deleteAgentChat(this, delBtn.dataset.agentDel);
+        return;
+      }
+      const selRow = target.closest("[data-agent-select]");
+      if (selRow) {
+        selectAgentChat(this, selRow.dataset.agentSelect);
         return;
       }
 
-      // Header & Global Controls
-      if (act === "menu") {
-        this.dispatchEvent(new CustomEvent("hass-toggle-menu", { bubbles: true, composed: true }));
-        return;
-      }
-
-      if (act === "toggle-theme") {
-        this._applyTheme(this._theme === "home_assistant" ? "studio" : "home_assistant");
-        return;
-      }
-
-      if (act === "recheck") {
-        this._toast(this._t("Prüfe Verbindungen…", "Checking connections…"));
-        await Promise.all([this._loadStatus(true), loadCoreStatus(this)]);
-        this._renderHeaderStatus();
-        this._renderMain();
-        return;
-      }
-
-      if (act === "reload") {
-        this._toast(this._t("Lade AI Plugin neu…", "Reloading AI Plugin…"));
-        try {
-          await this._ws("ai_plugin/reload");
-        } catch (_e) {
-          /* reload may briefly drop ws */
-        }
-        setTimeout(() => this._loadAll(), 1500);
-        return;
-      }
-
-      if (act === "save") {
-        await saveAll(this);
-        return;
-      }
-
-      if (act === "discard") {
-        this._edits = {};
-        this._errors = {};
-        this._mcpEdit = this._mcp ? JSON.parse(JSON.stringify(this._mcp.servers || [])) : null;
-        this._mcpErrors = null;
-        this._render();
-        return;
-      }
-
-      // Generic Form Helpers
-      if (act === "clearsecret") {
-        setEdit(this, actEl.dataset.s, actEl.dataset.f, "");
-        this._renderMain();
-        return;
-      }
-
-      if (act === "modellist") {
-        this._modelOpen = !this._modelOpen;
-        this._renderMain();
-        if (this._modelOpen && !this._models) {
-          await scanModels(this);
-        }
-        return;
-      }
-
-      if (act === "scan") {
-        this._models = null;
-        this._modelsError = null;
-        this._renderMain();
-        await scanModels(this);
-        return;
-      }
-
-      if (act === "pickmodel") {
-        setEdit(this, "provider", "model", actEl.dataset.m);
-        this._modelOpen = false;
-        this._renderMain();
-        return;
-      }
-
-      if (act === "devtoggle") {
-        const sid = actEl.dataset.s;
-        const fname = actEl.dataset.f;
-        const devId = actEl.dataset.id;
-        const cur = new Set(Array.isArray(value(this, sid, fname)) ? value(this, sid, fname) : []);
-        if (cur.has(devId)) cur.delete(devId);
-        else cur.add(devId);
-        setEdit(this, sid, fname, [...cur]);
-        this._renderMain();
-        return;
-      }
-
-      // Voice Enrollment
-      if (act === "enroll") {
-        this._enrollFor = actEl.dataset.p;
-        this._renderMain();
-        return;
-      }
-
-      if (act === "enrollcancel") {
-        this._enrollFor = null;
-        this._renderMain();
-        return;
-      }
-
-      if (act === "enrollgo") {
-        const satSel = this.shadowRoot.querySelector('select[data-act="enrollsat"]');
-        const device_id = satSel?.value;
-        if (!device_id) return;
-        try {
-          await this._ws("ai_plugin/voice/enroll", { person_id: actEl.dataset.p, device_id });
-          this._enrollFor = null;
-          this._toast(this._t("Einlernen auf dem Satelliten gestartet!", "Enrollment started on satellite!"));
-          this._renderMain();
-        } catch (err) {
-          this._toast(err.message || String(err), true);
-        }
-        return;
-      }
-
-      if (act === "voicedel") {
-        const ok = await this._confirm(
-          this._t("Stimmprofil löschen?", "Delete voice profile?"),
-          this._t(`Alle Sprachsamples von ${actEl.dataset.n} löschen?`, `Delete all voice samples for ${actEl.dataset.n}?`),
-          this._t("Löschen", "Delete"),
-          true
-        );
-        if (!ok) return;
-        try {
-          await this._ws("ai_plugin/voice/delete", { person_id: actEl.dataset.p });
-          this._voice = await this._ws("ai_plugin/voice");
-          this._toast(this._t("Stimmprofil gelöscht.", "Voice profile deleted."));
-          this._renderMain();
-        } catch (err) {
-          this._toast(err.message || String(err), true);
-        }
-        return;
-      }
-
-      // Plugin Memory CRUD (Facts, Diary, Scheduled Jobs)
-      if (act === "factadd") {
-        const owner = this.shadowRoot.getElementById("factowner")?.value;
-        const fact = (this.shadowRoot.getElementById("factnew")?.value || "").trim();
-        if (!owner || !fact) return;
-        try {
-          await this._ws("ai_plugin/memory/fact/add", { key: owner, fact });
-          await this._loadMemory();
-          this._renderMain();
-        } catch (err) {
-          this._toast(err.message || String(err), true);
-        }
-        return;
-      }
-
-      if (act === "factedit") {
-        this._factEdit = { key: actEl.dataset.key, i: +actEl.dataset.i };
-        this._renderMain();
-        return;
-      }
-
-      if (act === "factcancel") {
-        this._factEdit = null;
-        this._renderMain();
-        return;
-      }
-
-      if (act === "factsave") {
-        const newFact = (this.shadowRoot.getElementById("factedit")?.value || "").trim();
-        if (!newFact) return;
-        try {
-          await this._ws("ai_plugin/memory/fact/edit", {
-            key: actEl.dataset.key,
-            index: +actEl.dataset.i,
-            old_fact: actEl.dataset.fact,
-            new_fact: newFact,
-          });
-          this._factEdit = null;
-          await this._loadMemory();
-          this._renderMain();
-        } catch (err) {
-          this._toast(err.message || String(err), true);
-        }
-        return;
-      }
-
-      if (act === "forget") {
-        try {
-          await this._ws("ai_plugin/memory/fact/delete", {
-            key: actEl.dataset.key,
-            index: +actEl.dataset.i,
-            fact: actEl.dataset.fact,
-          });
-          await this._loadMemory();
-          this._renderMain();
-        } catch (err) {
-          this._toast(err.message || String(err), true);
-        }
-        return;
-      }
-
-      if (act === "diaryedit") {
-        this._diaryEdit = actEl.dataset.id;
-        this._renderMain();
-        return;
-      }
-
-      if (act === "diarycancel") {
-        this._diaryEdit = null;
-        this._renderMain();
-        return;
-      }
-
-      if (act === "diarysave") {
-        const text = (this.shadowRoot.getElementById("diaryedit")?.value || "").trim();
-        if (!text) return;
-        try {
-          await this._ws("ai_plugin/memory/diary/edit", { id: actEl.dataset.id, text });
-          this._diaryEdit = null;
-          await this._loadMemory();
-          this._renderMain();
-        } catch (err) {
-          this._toast(err.message || String(err), true);
-        }
-        return;
-      }
-
-      if (act === "diarydel") {
-        try {
-          await this._ws("ai_plugin/memory/diary/delete", { id: actEl.dataset.id });
-          await this._loadMemory();
-          this._renderMain();
-        } catch (err) {
-          this._toast(err.message || String(err), true);
-        }
-        return;
-      }
-
-      if (act === "jobdel") {
-        try {
-          await this._ws("ai_plugin/memory/scheduled/delete", { id: actEl.dataset.id });
-          await this._loadMemory();
-          this._renderMain();
-        } catch (err) {
-          this._toast(err.message || String(err), true);
-        }
-        return;
-      }
-
-      // MCP Server Editor
-      if (act === "mcpadd") {
-        const transport = actEl.dataset.t;
-        const srv =
-          transport === "stdio"
-            ? { index: this._mcpEdit.length, transport: "stdio", command: "", args: [], env: [], _dirty: true }
-            : { index: this._mcpEdit.length, transport: "http", url: "", token: "", _dirty: true };
-        this._mcpEdit.push(srv);
-        this._mcpEdit._dirty = true;
-        this._renderMain();
-        this._renderSaveBar();
-        this._renderNav();
-        return;
-      }
-
-      if (act === "mcprm") {
-        this._mcpEdit.splice(+actEl.dataset.pos, 1);
-        this._mcpEdit._dirty = true;
-        this._renderMain();
-        this._renderSaveBar();
-        this._renderNav();
-        return;
-      }
-
-      if (act === "envadd") {
-        const srv = this._mcpEdit[+actEl.dataset.pos];
-        if (srv) {
-          srv.env = srv.env || [];
-          srv.env.push({ name: "", value: "" });
-          srv._dirty = true;
-          this._renderMain();
-          this._renderSaveBar();
-        }
-        return;
-      }
-
-      if (act === "envrm") {
-        const srv = this._mcpEdit[+actEl.dataset.pos];
-        if (srv?.env) {
-          srv.env.splice(+actEl.dataset.j, 1);
-          srv._dirty = true;
-          this._renderMain();
-          this._renderSaveBar();
-        }
-        return;
-      }
-
-      if (act === "presetadd") {
-        const val = (this.shadowRoot.getElementById("presetval")?.value || "").trim();
-        if (this._presetPick) {
-          await addPreset(this, this._presetPick, val);
-          this._renderSaveBar();
-        }
-        return;
+      const actEl = target.closest("[data-act]");
+      if (actEl) {
+        this._handleAction(actEl.dataset.act, actEl);
       }
     });
 
-    // Input & Change Events
-    const onFieldEvent = async (e, isChange) => {
-      const t = e.target;
-      if (handleAgentInput(this, t, isChange)) return;
+    root.addEventListener("input", (e) => {
+      const el = e.target;
+      if (!(el instanceof HTMLElement)) return;
 
-      if (t.dataset.act === "entrypick" && isChange) {
-        this._entryId = t.value;
-        this._edits = {};
-        this._errors = {};
-        this._mcpEdit = null;
-        await this._loadAll();
+      if (el.id === "agent-input") {
+        this.agentInput = el.value;
+        el.style.height = "auto";
+        el.style.height = `${Math.min(el.scrollHeight, 210)}px`;
         return;
       }
 
-      if (t.dataset.act === "presetpick" && isChange) {
-        const key = t.value;
-        if (!key) {
-          this._presetPick = null;
-          this._renderMain();
-          return;
-        }
-        const preset = (this._mcp?.presets || []).find((p) => p.key === key);
-        if (preset && !preset.needs_value) {
-          await addPreset(this, key, "");
-          this._renderSaveBar();
-        } else {
-          this._presetPick = key;
-          this._renderMain();
+      if (el.dataset.ui) {
+        this[el.dataset.ui] = el.value;
+        this.render();
+        const ref = root.querySelector(`[data-ui="${el.dataset.ui}"]`);
+        if (ref) {
+          ref.focus();
+          if (typeof ref.setSelectionRange === "function") {
+            const len = ref.value.length;
+            ref.setSelectionRange(len, len);
+          }
         }
         return;
       }
 
-      // Generic Settings Fields
-      if (t.dataset.s && t.dataset.f) {
-        const sid = t.dataset.s;
-        const fname = t.dataset.f;
-        const kind = t.dataset.k;
-        let val;
-        if (kind === "bool") {
-          val = t.checked;
-        } else if (kind === "num") {
-          val = t.value === "" ? null : Number(t.value);
-          // Sync paired range <-> number input without full re-render
-          const pair = t.parentElement?.querySelectorAll(`input[data-s="${sid}"][data-f="${fname}"]`);
-          pair?.forEach((el) => {
-            if (el !== t) el.value = t.value;
+      if (el.dataset.mcp !== undefined) {
+        const idx = Number(el.dataset.mcp);
+        const f = el.dataset.f;
+        const list = structuredClone(arrOf(this.draft.mcp_servers));
+        if (list[idx]) {
+          if (f === "args") {
+            list[idx].args = el.value.trim() ? el.value.trim().split(/\s+/) : [];
+          } else if (f !== "disabled") {
+            list[idx][f] = el.value;
+          }
+          this.draft.mcp_servers = list;
+          this._updateSaveBar();
+        }
+        return;
+      }
+
+      if (el.dataset.env !== undefined) {
+        const idx = Number(el.dataset.env);
+        const oldK = el.dataset.ek;
+        const part = el.dataset.part;
+        const list = structuredClone(arrOf(this.draft.mcp_servers));
+        if (list[idx]?.env) {
+          if (part === "v") {
+            list[idx].env[oldK] = el.value;
+          } else {
+            const newK = el.value.trim();
+            if (newK && newK !== oldK) {
+              const val = list[idx].env[oldK];
+              delete list[idx].env[oldK];
+              list[idx].env[newK] = val;
+              el.dataset.ek = newK;
+            }
+          }
+          this.draft.mcp_servers = list;
+          this._updateSaveBar();
+        }
+        return;
+      }
+
+      const k = el.dataset.k;
+      if (!k) return;
+      const spec = this.state?.schema?.[k];
+      if (!spec) return;
+
+      if (spec.type === "int" || spec.type === "float") {
+        const num = fmt(spec.type, el.value);
+        if (!Number.isNaN(num)) {
+          this.draft[k] = num;
+          root.querySelectorAll(`[data-k="${k}"]`).forEach((peer) => {
+            if (peer !== el) peer.value = num;
           });
-        } else {
-          val = t.value;
+          this._updateSaveBar();
         }
-        setEdit(this, sid, fname, val);
-        if (kind === "bool") {
-          t.closest(".field")?.classList.toggle(
-            "dirty",
-            Boolean(this._edits[sid] && fname in this._edits[sid])
-          );
+      } else if (spec.type === "list") {
+        this.draft[k] = el.value
+          .split("\n")
+          .map((s) => s.trim())
+          .filter(Boolean);
+        this._updateSaveBar();
+      } else if (spec.type !== "bool") {
+        this.draft[k] = el.value;
+        if (el.dataset.combo) {
+          this.modelOpen = k;
+          this.modelFilter = true;
+        }
+        this._updateSaveBar();
+      }
+    });
+
+    root.addEventListener("change", async (e) => {
+      const el = e.target;
+      if (!(el instanceof HTMLElement)) return;
+
+      if (el.id === "entry-select") {
+        this.entryId = el.value;
+        await this.loadState(false);
+        return;
+      }
+
+      if (el.id === "agent-mem-toggle") {
+        await toggleAgentMemory(this, el.checked);
+        return;
+      }
+
+      if (el.id === "agent-file-input" && el.files?.length) {
+        await handleAgentFiles(this, el.files);
+        el.value = "";
+        return;
+      }
+
+      if (el.id === "import-file" && el.files?.[0]) {
+        try {
+          const raw = await el.files[0].text();
+          const data = JSON.parse(raw);
+          await this._ws("ai_plugin/studio/import", { data });
+          this.toast(this.t("imported"));
+          await this.loadState(false);
+        } catch (err) {
+          this.toast(err?.message || String(err), true);
+        } finally {
+          el.value = "";
         }
         return;
       }
 
-      // MCP Server Fields
-      if (t.dataset.mcp !== undefined) {
-        const srv = this._mcpEdit?.[+t.dataset.mcp];
-        if (!srv) return;
-        srv._dirty = true;
-        if (t.dataset.env !== undefined) {
-          const env = srv.env[+t.dataset.env];
-          if (env) env[t.dataset.ef] = t.value;
-        } else if (t.dataset.mf === "args") {
-          srv.args = t.value.split(/\s+/).filter(Boolean);
-        } else if (t.dataset.mf) {
-          srv[t.dataset.mf] = t.value;
+      if (el.dataset.mcp !== undefined && el.dataset.f === "disabled") {
+        const idx = Number(el.dataset.mcp);
+        const list = structuredClone(arrOf(this.draft.mcp_servers));
+        if (list[idx]) {
+          list[idx].disabled = !el.checked;
+          this.draft.mcp_servers = list;
+          this.render();
         }
-        this._renderSaveBar();
-        this._renderNav();
         return;
       }
 
-      // AI Core Specific Live Controls
-      if (t.id === "cc-unlock-embed" && isChange) {
-        const inp = this.shadowRoot.getElementById("cc-embed_model");
-        if (inp) inp.disabled = !t.checked;
-        return;
+      const k = el.dataset.k;
+      if (!k) return;
+      const spec = this.state?.schema?.[k];
+      if (!spec) return;
+
+      if (spec.type === "bool") {
+        this.draft[k] = Boolean(el.checked);
+        this.render();
+      } else if (spec.type === "select") {
+        this.draft[k] = el.value;
+        this.render();
       }
+    });
 
-      if (t.id === "cc-archiver_prompt") {
-        const chips = this.shadowRoot.getElementById("cc-prompt-chips");
-        if (chips) chips.innerHTML = promptChipsHtml(t.value);
-        return;
-      }
-
-      if (t.id === "cc-log-level" || t.id === "cc-log-search") {
-        if (t.id === "cc-log-level") this._logLevel = t.value;
-        if (t.id === "cc-log-search") this._logFilter = t.value;
-        renderCoreLogsOnly(this);
-        return;
-      }
-
-      if (t.id === "cm-search" || t.id === "cm-buf-filter") {
-        if (t.id === "cm-search") this._coreMemSearch = t.value;
-        if (t.id === "cm-buf-filter") this._coreBufFilter = t.value;
-        clearTimeout(this._memSearchTimer);
-        this._memSearchTimer = setTimeout(() => loadCoreMemory(this, true), 260);
-      }
-    };
-
-    root.addEventListener("input", (e) => onFieldEvent(e, false));
-    root.addEventListener("change", (e) => onFieldEvent(e, true));
-
-    // Keyboard Shortcuts
     root.addEventListener("keydown", (e) => {
-      if (handleAgentKeyDown(this, e)) return;
-      if (e.target.id === "factnew" && e.key === "Enter") {
-        e.preventDefault();
-        root.querySelector('[data-act="factadd"]')?.click();
-      } else if (e.target.id === "cm-g-obj" && e.key === "Enter") {
-        e.preventDefault();
-        root.querySelector('[data-act="cm-g-add"]')?.click();
+      const el = e.target;
+      if (el instanceof HTMLElement && el.id === "agent-input") {
+        if (e.key === "Enter" && !e.shiftKey) {
+          e.preventDefault();
+          sendAgentMessage(this);
+        }
       }
     });
 
-    // Clipboard Paste & Drag-and-Drop in Agent Chat
-    root.addEventListener("paste", (e) => {
-      if (!this._agentMode) return;
-      const items = Array.from(e.clipboardData?.items || []);
-      const files = items
-        .filter((it) => it.kind === "file")
-        .map((it) => it.getAsFile())
-        .filter(Boolean);
-      if (files.length) {
+    root.addEventListener("paste", async (e) => {
+      if (!this.agentMode) return;
+      const items = Array.from(e.clipboardData?.files || []);
+      if (items.length) {
         e.preventDefault();
-        handleUploadFiles(this, files);
+        await handleAgentFiles(this, items);
       }
     });
 
     root.addEventListener("dragover", (e) => {
-      const box = e.target.closest(".agent-main");
-      if (!box) return;
+      if (!this.agentMode) return;
       e.preventDefault();
-      box.classList.add("drag-over");
+      if (!this.agentDragOver) {
+        this.agentDragOver = true;
+        root.getElementById("agent-dropzone")?.classList.add("drag-over");
+      }
     });
 
     root.addEventListener("dragleave", (e) => {
-      const box = e.target.closest(".agent-main");
-      if (box && !box.contains(e.relatedTarget)) {
-        box.classList.remove("drag-over");
+      if (!this.agentMode) return;
+      if (e.target === root.getElementById("agent-dropzone")) {
+        this.agentDragOver = false;
+        root.getElementById("agent-dropzone")?.classList.remove("drag-over");
       }
     });
 
-    root.addEventListener("drop", (e) => {
-      const box = e.target.closest(".agent-main");
-      if (!box) return;
+    root.addEventListener("drop", async (e) => {
+      if (!this.agentMode) return;
       e.preventDefault();
-      box.classList.remove("drag-over");
-      if (e.dataTransfer?.files?.length) {
-        handleUploadFiles(this, e.dataTransfer.files);
+      this.agentDragOver = false;
+      root.getElementById("agent-dropzone")?.classList.remove("drag-over");
+      const files = Array.from(e.dataTransfer?.files || []);
+      if (files.length) {
+        await handleAgentFiles(this, files);
       }
     });
+  }
+
+  _updateSaveBar() {
+    const existing = this.shadowRoot?.querySelector(".savebar");
+    const dirty = this.hasDirty();
+    if (dirty && !existing) {
+      this.render();
+    } else if (!dirty && existing) {
+      existing.remove();
+    }
+  }
+
+  _renderBody() {
+    if (!this.state) {
+      return `<div class="loading">${esc(this.t("loading"))}</div>`;
+    }
+    if (this.state.empty) {
+      return `<div class="card">
+        <h2>AI Studio</h2>
+        <div class="big">${esc(this.t("noEntry"))}</div>
+        <p class="sub">${esc(this.t("noEntryHint"))}</p>
+      </div>`;
+    }
+    if (this.state.error) {
+      return `<div class="card">
+        <h2>AI Studio</h2>
+        <div class="notice red">${esc(this.state.error)}</div>
+      </div>`;
+    }
+    if (this.agentMode) {
+      return renderAgentWorkspace(this);
+    }
+
+    let content = "";
+    if (this.tab === "dashboard") content = tabDashboard(this);
+    else if (this.tab === "models") content = tabModels(this);
+    else if (this.tab === "memory") content = tabMemory(this);
+    else if (this.tab === "voice") content = tabVoice(this);
+    else if (this.tab === "tools") content = tabTools(this);
+    else if (this.tab === "system") content = tabSystem(this);
+
+    return `<main>${content}</main>`;
+  }
+
+  render() {
+    if (!this.shadowRoot) return;
+    if (!this._bound) {
+      this._bound = true;
+      this._bindEvents();
+    }
+
+    const online = Boolean(this.state?.status?.online || this.state?.status?.llm_online);
+    const dirty = !this.agentMode && this.hasDirty();
+    const themeLabel =
+      this.theme === "home_assistant" ? this.t("themeBtnHa") : this.t("themeBtnGlass");
+
+    this.shadowRoot.innerHTML = `
+      <style>${STYLE}</style>
+      <div class="page-wrap">
+        <header>
+          <button type="button" class="menu" aria-label="Menu" onclick="this.getRootNode().host.dispatchEvent(new CustomEvent('hass-toggle-menu',{bubbles:true,composed:true}))">☰</button>
+          <div class="brand-mark">AI</div>
+          <div class="brand">
+            <h1>AI Studio</h1>
+            <small>${esc(this.t("subtitle"))}</small>
+          </div>
+          <div class="hspace"></div>
+          ${
+            this.entries.length > 1
+              ? `<select id="entry-select" class="entry">
+                  ${this.entries
+                    .map(
+                      (en) =>
+                        `<option value="${esc(en.entry_id)}" ${en.entry_id === this.entryId ? "selected" : ""}>${esc(en.title || en.entry_id)}</option>`
+                    )
+                    .join("")}
+                </select>`
+              : ""
+          }
+          <span class="pill"><i class="dot ${online ? "ok" : "warn"}"></i>${esc(this.t("live"))}</span>
+          <button type="button" class="pill theme-btn" data-act="toggle-theme">${esc(themeLabel)}</button>
+          <button type="button" class="pill agent-btn ${this.agentMode ? "on" : ""}" data-act="toggle-agent">
+            ${esc(this.agentMode ? this.t("agentBtnBack") : this.t("agentBtn"))}
+          </button>
+        </header>
+
+        ${
+          !this.agentMode && this.state && !this.state.empty && !this.state.error
+            ? `<nav>
+                ${TABS.map(
+                  (tb) =>
+                    `<button type="button" class="${this.tab === tb.id ? "on" : ""}" data-nav="${tb.id}">
+                      ${esc(tb.label[this.lang] || tb.label.en)}
+                    </button>`
+                ).join("")}
+              </nav>`
+            : ""
+        }
+
+        ${this._renderBody()}
+      </div>
+
+      ${
+        dirty
+          ? `<div class="savebar">
+              <span>${esc(this.t("unsaved"))}</span>
+              <button type="button" class="btn ghost sm" data-act="discard" ${this.busy ? "disabled" : ""}>${esc(this.t("discard"))}</button>
+              <button type="button" class="btn mag sm" data-act="save" ${this.busy ? "disabled" : ""}>${esc(this.t("save"))}</button>
+            </div>`
+          : ""
+      }
+
+      ${
+        this.toastMsg
+          ? `<div class="toast ${this.toastBad ? "bad" : ""}">${esc(this.toastMsg)}</div>`
+          : ""
+      }
+
+      ${
+        this.confirmModal
+          ? `<div class="overlay">
+              <div class="modal">
+                <h3>${esc(this.confirmModal.title)}</h3>
+                <div class="small">${esc(this.confirmModal.message)}</div>
+                <div class="row" style="justify-content:flex-end">
+                  <button type="button" class="btn ghost" data-confirm="0">${esc(this.t("cancel"))}</button>
+                  <button type="button" class="btn danger" data-confirm="1">${esc(this.t("apply"))}</button>
+                </div>
+              </div>
+            </div>`
+          : ""
+      }
+    `;
   }
 }
 
