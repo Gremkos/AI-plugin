@@ -34,7 +34,8 @@ class _AIStudioStaticView(HomeAssistantView):
     name = "ai_studio_static"
     requires_auth = False
 
-    def __init__(self, base_dir: Path) -> None:
+    def __init__(self, hass: HomeAssistant, base_dir: Path) -> None:
+        self._hass = hass
         self._base_dir = base_dir.resolve()
 
     async def get(self, request: web.Request, filename: str) -> web.StreamResponse:
@@ -43,7 +44,7 @@ class _AIStudioStaticView(HomeAssistantView):
             return web.Response(status=404, text="Not found")
 
         if target.suffix in {".js", ".mjs"}:
-            body = await request.app["hass"].async_add_executor_job(target.read_bytes)
+            body = await self._hass.async_add_executor_job(target.read_bytes)
             return web.Response(
                 body=body,
                 content_type="application/javascript",
@@ -71,10 +72,12 @@ def _wanted(hass: HomeAssistant, skip_entry_id: str | None = None) -> bool:
 
 
 def _file_hash() -> str:
-    js_path = _FRONTEND / _JS
-    if not js_path.exists():
+    if not _FRONTEND.exists():
         return "dev"
-    return hashlib.sha1(js_path.read_bytes()).hexdigest()[:10]
+    digest = hashlib.sha1()
+    for path in sorted(_FRONTEND.glob("*.js")):
+        digest.update(path.read_bytes())
+    return digest.hexdigest()[:10]
 
 
 async def async_setup_panel(hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -95,7 +98,7 @@ async def async_setup_panel(hass: HomeAssistant, entry: ConfigEntry) -> None:
     try:
         _FRONTEND.mkdir(parents=True, exist_ok=True)
         if not state["static"]:
-            hass.http.register_view(_AIStudioStaticView(_FRONTEND))
+            hass.http.register_view(_AIStudioStaticView(hass, _FRONTEND))
             state["static"] = True
         version = await hass.async_add_executor_job(_file_hash)
         from homeassistant.components import panel_custom  # noqa: PLC0415
