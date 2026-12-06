@@ -1,129 +1,427 @@
 /*
- * AI Studio — AI Core / Alice Core Bridge Module
+ * AI Studio — AI Core Bridge Views (Quick Card, Config, Archiver Prompt, Security, Logs)
  */
 
-import { esc, timeAgo, strOf } from "./utils.js";
-import { field } from "./forms.js";
+import { esc, fmtBytes, fmtDur, PROMPT_PLACEHOLDERS } from "./utils.js";
 
-const AI_CORE_KEYS = [
-  "ai_core_enabled",
-  "ai_core_url",
-  "ai_core_token",
-  "ai_core_timeout",
-  "ai_core_sync_facts",
-  "ai_core_sync_diary",
-  "ai_core_push_turns",
-  "ai_core_user_id",
-  "ai_core_device_id"
-];
+export const aicoreMethods = {
+  _renderCoreQuickCard() {
+    const cs = this._coreStatus;
+    if (!this._coreEnabled()) {
+      return `<div class="card">
+        <h2>AI Core Bridge</h2>
+        <div class="sub">${this._t(
+          "Kein externer AI-Core-Server verbunden. Du kannst jederzeit einen eigenen Endpunkt im Tab „AI Core“ anbinden.",
+          "No external AI Core server connected. You can link any compatible endpoint in the 'AI Core' tab at any time."
+        )}</div>
+        <button class="btn sm" data-tab="aicore">${this._t("AI Core einrichten", "Set up AI Core")}</button>
+      </div>`;
+    }
 
-export function hasAiCoreSchema(panel) {
-  const schema = panel.state?.schema || {};
-  return AI_CORE_KEYS.some((k) => Boolean(schema[k])) || Boolean(panel.state?.ai_core);
-}
+    if (!cs || !cs.online) {
+      return `<div class="card">
+        <h2>${this._t("AI Core · Offline / Schläft", "AI Core · Offline / Sleeping")}</h2>
+        <div class="notice amber" style="margin-bottom:12px;">${esc(cs?.error || this._t("AI Core ist aktuell nicht erreichbar.", "AI Core is currently unreachable."))}</div>
+        <dl class="kv" style="margin-bottom:12px;">
+          <dt>${this._t("Endpunkt", "Endpoint")}</dt><dd>${esc((cs?.url || "") + (cs?.api_prefix || ""))}</dd>
+        </dl>
+        <div class="row wrap">
+          ${cs?.wol_mac ? `<button class="btn mag sm" data-act="core-wol">${this._t("PC aufwecken (Wake-on-LAN)", "Wake host (Wake-on-LAN)")}</button>` : ""}
+          <button class="btn ghost sm" data-act="recheck">${this._t("Erneut prüfen", "Check again")}</button>
+          <button class="btn ghost sm" data-tab="aicore">${this._t("Einstellungen", "Settings")}</button>
+        </div>
+      </div>`;
+    }
 
-export function renderAiCoreCard(panel) {
-  const s = panel.state || {};
-  const schema = s.schema || {};
-  const de = panel.lang === "de";
-  const presentKeys = AI_CORE_KEYS.filter((k) => Boolean(schema[k]));
-  const core = s.ai_core || {};
-  const enabled = Boolean(panel.draft?.ai_core_enabled ?? core.enabled);
+    const d = cs.data || {};
+    const ol = d.ollama || {};
+    const mem = d.memory || {};
+    const act = d.activity || {};
+    const inf = d.last_inference || {};
+    const qwen = d.qwen_tts || {};
+    const loaded = ol.loaded_models || [];
 
-  if (!presentKeys.length && !s.ai_core) return "";
+    const countdownText =
+      act.pending_messages > 0 && act.archive_countdown_seconds != null
+        ? this._t(
+            `${act.pending_messages} offen · Tagebuch in ${fmtDur(act.archive_countdown_seconds)}`,
+            `${act.pending_messages} pending · archive in ${fmtDur(act.archive_countdown_seconds)}`
+          )
+        : this._t(
+            `${act.idle_minutes || 0} min inaktiv · Buffer sauber`,
+            `${act.idle_minutes || 0} min idle · buffer clean`
+          );
 
-  const online = Boolean(core.online || core.connected);
-  const statusLabel = !enabled
-    ? panel.t("disabled")
-    : online
-      ? panel.t("online")
-      : panel.t("offline");
-  const dotClass = !enabled ? "" : online ? "ok" : "bad";
+    return `<div class="card">
+      <h2>AI Core · Live</h2>
+      <div class="linkhead">
+        <span class="dot ${d.worker?.status === "busy" ? "warn" : "ok"}"></span>
+        <b>${esc(d.worker?.status === "busy" ? d.worker.task || this._t("Arbeitet", "Busy") : this._t("Bereit", "Ready"))}</b>
+        <span class="small">Uptime ${fmtDur(d.uptime_seconds)}</span>
+        <div class="hspace"></div>
+        <button class="btn sm" data-act="core-load">${this._t("VRAM Laden", "Load VRAM")}</button>
+        <button class="btn ghost sm" data-act="core-unload">${this._t("Entladen", "Unload")}</button>
+      </div>
 
-  const fieldsHtml = presentKeys
-    .map((k) =>
-      field(panel, k, {
-        disabled: k !== "ai_core_enabled" && !enabled
+      <dl class="kv" style="margin:8px 0 12px;">
+        <dt>Ollama VRAM</dt>
+        <dd>${ol.reachable ? (loaded.length ? `${fmtBytes(ol.vram_used_bytes)} (${loaded.map((m) => m.name).join(", ")})` : this._t("Kalt (0 MB VRAM)", "Cold (0 MB VRAM)")) : "Ollama offline"}</dd>
+        <dt>${this._t("Gedächtnis", "Memory")}</dt>
+        <dd>${mem.diary_entries || 0} ${this._t("Tagebücher", "diary")} · ${mem.graph_facts || 0} ${this._t("Graph-Fakten", "graph facts")} · ${mem.buffer_total || 0} Buffer</dd>
+        <dt>${this._t("Nachtwächter", "Archiver")}</dt><dd>${esc(countdownText)}</dd>
+        <dt>${this._t("Letzte Inferenz", "Last inference")}</dt>
+        <dd>${inf.total_s != null ? `${inf.total_s}s (TTFT ${inf.ttft_s}s · ${esc(inf.speaker || "?")})` : this._t("noch keine", "none yet")}</dd>
+        <dt>${this._t("TTS-Proxy", "TTS Proxy")}</dt>
+        <dd>${qwen.enabled ? (qwen.reachable === false ? this._t("Aktiv (Port nicht erreichbar!)", "Active (port unreachable!)") : this._t("Aktiv", "Active")) : this._t("Deaktiviert", "Disabled")}</dd>
+      </dl>
+
+      <div class="act-grid">
+        <button class="act-tile" data-act="core-action" data-action="archive-now">
+          <strong>${this._t("Tagebuch jetzt schreiben", "Archive diary now")}</strong>
+          <span>${this._t("Offene Nachrichten sofort auswerten", "Process pending messages immediately")}</span>
+        </button>
+        <button class="act-tile" data-act="core-action" data-action="push-ha">
+          <strong>${this._t("HA-Sensoren syncen", "Sync HA sensors")}</strong>
+          <span>${this._t("Stats & Buffer an HA pushen", "Push stats & buffer to HA")}</span>
+        </button>
+        <button class="act-tile" data-act="core-action" data-action="wake">
+          <strong>${this._t("Wake / Bereit", "Wake / Ready")}</strong>
+          <span>${this._t("Idle-Timer zurücksetzen", "Reset idle timer")}</span>
+        </button>
+        <button class="act-tile danger" data-act="core-sleep">
+          <strong>${this._t("AI Core schlafen legen", "Put AI Core to sleep")}</strong>
+          <span>${this._t("Archiviert & startet", "Archives & triggers")} ${esc(d.security?.sleep_mode || "shutdown")}</span>
+        </button>
+      </div>
+    </div>`;
+  },
+
+  // ── VIEW 2: AI CORE ────────────────────────────────────────────────────
+
+  _viewAICore() {
+    const connCard = this._sectionCard("ai_core", {
+      title: this._t("AI Core Endpunkt-Verbindung (Home Assistant -> Backend)", "AI Core Endpoint Connection (Home Assistant -> Backend)"),
+      sub: this._t(
+        "Frei wählbarer Endpunkt für AI Core oder kompatible Server. Der Admin-API-Key bleibt ausschließlich serverseitig in Home Assistant.",
+        "Configurable endpoint for AI Core or compatible backends. The Admin API Key stays strictly server-side in Home Assistant."
+      ),
+      wide: true,
+      after: `
+        <div class="row wrap" style="margin-top:12px;">
+          <button class="btn ghost sm" data-act="core-test">${this._t("Verbindung testen", "Test connection")}</button>
+          ${this._coreStatus?.wol_mac ? `<button class="btn mag sm" data-act="core-wol">${this._t("Wake-on-LAN senden", "Send Wake-on-LAN")}</button>` : ""}
+          ${this._coreTestResult ? `<span class="chip ${this._coreTestResult.ok ? "g" : "r"}">${esc(this._coreTestResult.msg)}</span>` : ""}
+        </div>`,
+    });
+
+    if (!this._coreEnabled()) {
+      return `<div class="cols">${connCard}
+        <div class="card wide">
+          <h2>${this._t("AI Core ist deaktiviert", "AI Core is disabled")}</h2>
+          <div class="sub">${this._t(
+            "Aktiviere oben „AI Core Verbindung aktivieren“, trage URL, Admin-API-Präfix (Standard /api/admin/v1) und deinen ADMIN_API_KEY ein und klicke unten auf Speichern.",
+            "Enable 'Enable AI Core connection' above, enter your URL, Admin API prefix (default /api/admin/v1) and ADMIN_API_KEY, then click Save below."
+          )}</div>
+        </div>
+      </div>`;
+    }
+
+    if (!this._coreStatus?.online) {
+      return `<div class="cols">${connCard}
+        <div class="card wide">
+          <h2>${this._t("AI Core aktuell offline", "AI Core currently offline")}</h2>
+          <div class="notice amber">${esc(this._coreStatus?.error || this._t("Server nicht erreichbar.", "Server unreachable."))}</div>
+        </div>
+      </div>`;
+    }
+
+    const subnav = `
+      <div class="subtabs">
+        <button class="subtab ${this._coreSub === "config" ? "on" : ""}" data-coresub="config">${this._t("Konfiguration", "Configuration")}</button>
+        <button class="subtab ${this._coreSub === "prompt" ? "on" : ""}" data-coresub="prompt">${this._t("Archivar-Prompt", "Archiver Prompt")}</button>
+        <button class="subtab ${this._coreSub === "security" ? "on" : ""}" data-coresub="security">${this._t("Secrets & API-Schutz", "Secrets & Security")}</button>
+        <button class="subtab ${this._coreSub === "logs" ? "on" : ""}" data-coresub="logs">${this._t("Live-Logs", "Live Logs")}</button>
+      </div>`;
+
+    let body = `<div class="loading">${this._t("Lade AI Core Daten…", "Loading AI Core data…")}</div>`;
+    if (this._coreSub === "config") body = this._viewAICoreConfig();
+    else if (this._coreSub === "prompt") body = this._viewAICorePrompt();
+    else if (this._coreSub === "security") body = this._viewAICoreSecurity();
+    else if (this._coreSub === "logs") body = this._viewAICoreLogs();
+
+    return `<div class="cols">${connCard}</div>${subnav}${body}`;
+  },
+
+  _viewAICoreConfig() {
+    const c = this._coreConfig;
+    if (!c) return `<div class="loading">${this._t("Lade Konfiguration…", "Loading configuration…")}</div>`;
+    const loadedSet = new Set(
+      (this._coreStatus?.data?.ollama?.loaded_models || []).map((m) => m.name)
+    );
+    const modelList = (this._coreModels || []).filter(
+      (m) => m?.name && !m.name.toLowerCase().includes("embed")
+    );
+    if (c.model_name && !modelList.some((m) => m.name === c.model_name)) {
+      modelList.unshift({ name: c.model_name });
+    }
+    const modelOpts = modelList
+      .map((m) => {
+        const meta = [
+          m.parameter_size,
+          m.quantization,
+          m.size_bytes > 0 ? fmtBytes(m.size_bytes) : "",
+          loadedSet.has(m.name) ? "VRAM" : "",
+        ].filter(Boolean);
+        const label = meta.length ? `${m.name} (${meta.join(" · ")})` : m.name;
+        return `<option value="${esc(m.name)}" ${m.name === c.model_name ? "selected" : ""}>${esc(label)}</option>`;
       })
-    )
-    .join("");
+      .join("");
 
-  return `<div class="card">
-    <h2>
-      <span>${de ? "Alice Core / AI-Core Bridge" : "Alice Core / AI-Core Bridge"}</span>
-      <span class="pill"><i class="dot ${dotClass}"></i>${esc(statusLabel)}</span>
-    </h2>
-    <p class="sub">${
-      de
-        ? "Verbindet Home Assistant mit deinem lokalen Alice-Core-Server für gemeinsames Langzeitgedächtnis, Fakten-Sync und Tagebuch-Abgleich."
-        : "Connects Home Assistant to your local Alice Core server for shared long-term memory, fact sync, and diary synchronization."
-    }</p>
+    return `
+      ${this._coreRestartFields.length ? `<div class="notice amber">${this._t("Gespeichert! Diese Felder werden erst nach Neustart des AI Core aktiv:", "Saved! These fields require an AI Core restart:")} <b>${esc(this._coreRestartFields.join(", "))}</b></div>` : ""}
+      <div class="cols" id="core-cfg-form">
+        <div class="card">
+          <h2>${this._t("Ollama & Modelle", "Ollama & Models")}</h2>
+          <div class="form-grid">
+            <div class="fg full"><label>Ollama API URL</label><input id="cc-ollama_url" class="mono" value="${esc(c.ollama_url)}"></div>
+            <div class="fg full">
+              <label><span>${this._t("Hauptmodell (Live-Wechsel)", "Primary model (live switch)")}</span></label>
+              <div class="row">
+                <select id="cc-model_name" class="mono">${modelOpts}</select>
+                <button type="button" class="btn ghost sm" data-act="core-models-refresh" title="${this._t("Ollama-Modelle neu einlesen", "Refresh Ollama models")}">↻</button>
+              </div>
+            </div>
+            <div class="fg full">
+              <label>
+                <span>${this._t("Embedding-Modell", "Embedding model")}</span>
+                <span style="color:var(--amber); font-weight:400;"><input id="cc-unlock-embed" type="checkbox" style="width:auto; margin-right:4px;">${this._t("Entsperren", "Unlock")}</span>
+              </label>
+              <input id="cc-embed_model" class="mono" value="${esc(c.embed_model)}" disabled>
+            </div>
+            <div class="fg full">
+              <div class="trow">
+                <div><div class="tt">${this._t("VRAM-Warmup beim Start", "VRAM warmup on start")}</div><div class="td">${this._t("Lädt das Hauptmodell beim Start direkt in die GPU", "Pre-loads the primary model into GPU VRAM at startup")}</div></div>
+                <label class="switch"><input id="cc-warmup_on_start" type="checkbox" ${c.warmup_on_start ? "checked" : ""}><i></i></label>
+              </div>
+            </div>
+          </div>
+        </div>
 
-    ${
-      s.ai_core
-        ? `<dl class="kv" style="margin-bottom:12px">
-            <dt>Endpoint</dt><dd>${esc(strOf(core.url || panel.draft?.ai_core_url, "—"))}</dd>
-            <dt>${de ? "Status" : "Status"}</dt><dd>${esc(strOf(core.status || statusLabel))}${core.latency_ms != null ? ` (${Math.round(core.latency_ms)} ms)` : ""}</dd>
-            ${core.version ? `<dt>Version</dt><dd>${esc(core.version)}</dd>` : ""}
-            ${core.facts_count != null ? `<dt>${de ? "Remote-Fakten" : "Remote Facts"}</dt><dd>${esc(core.facts_count)}</dd>` : ""}
-            ${core.last_sync ? `<dt>${de ? "Letzter Sync" : "Last Sync"}</dt><dd>${esc(timeAgo(core.last_sync, panel.lang))}</dd>` : ""}
-          </dl>`
-        : ""
-    }
+        <div class="card">
+          <h2>${this._t("TTS-Proxy & HA-Bridge", "TTS Proxy & HA Bridge")}</h2>
+          <div class="form-grid">
+            <div class="fg full">
+              <div class="trow">
+                <div><div class="tt">${this._t("TTS-Proxy aktiv", "TTS proxy enabled")}</div><div class="td">${this._t("Leitet /v1/audio/speech an den lokalen TTS-Server weiter", "Forwards /v1/audio/speech to the local TTS server")}</div></div>
+                <label class="switch mag"><input id="cc-qwen_tts_enabled" type="checkbox" ${c.qwen_tts_enabled ? "checked" : ""}><i></i></label>
+              </div>
+            </div>
+            <div class="fg full"><label>${this._t("TTS Ziel-URL", "TTS target URL")}</label><input id="cc-qwen_real_url" class="mono" value="${esc(c.qwen_real_url)}"></div>
+            <div class="fg full">
+              <div class="trow">
+                <div><div class="tt">${this._t("Home Assistant Sensor-Bridge", "Home Assistant sensor bridge")}</div><div class="td">${this._t("Sendet Status, Memory & Inferenzzeiten an HA", "Pushes status, memory stats & inference times to HA")}</div></div>
+                <label class="switch"><input id="cc-ha_enabled" type="checkbox" ${c.ha_enabled ? "checked" : ""}><i></i></label>
+              </div>
+            </div>
+            <div class="fg full"><label>Home Assistant URL</label><input id="cc-ha_url" class="mono" value="${esc(c.ha_url)}"></div>
+          </div>
+        </div>
 
-    ${core.error ? `<div class="notice red" style="margin-bottom:12px">${esc(core.error)}</div>` : ""}
+        <div class="card">
+          <h2>${this._t("Gedächtnis & Hybrid-Suche", "Memory & Hybrid Search")}</h2>
+          <div class="form-grid">
+            <div class="fg"><label>${this._t("Halbwertszeit (Tage)", "Half-life (days)")}</label><input id="cc-half_life_days" type="number" step="0.5" value="${esc(c.half_life_days)}"></div>
+            <div class="fg"><label>${this._t("Top Tagebuch-Treffer", "Top diary hits")}</label><input id="cc-top_diary_hits" type="number" value="${esc(c.top_diary_hits)}"></div>
+            <div class="fg"><label>${this._t("Vektor-Gewichtung (0–1)", "Vector weight (0–1)")}</label><input id="cc-vector_weight" type="number" step="0.05" value="${esc(c.vector_weight)}"></div>
+            <div class="fg"><label>${this._t("BM25-Gewichtung (0–1)", "BM25 weight (0–1)")}</label><input id="cc-bm25_weight" type="number" step="0.05" value="${esc(c.bm25_weight)}"></div>
+            <div class="fg"><label>${this._t("Vektor-Pool Größe", "Vector pool size")}</label><input id="cc-vector_pool_size" type="number" value="${esc(c.vector_pool_size)}"></div>
+            <div class="fg"><label>${this._t("Kurzzeit-Kontext (Msgs)", "Short-term context (msgs)")}</label><input id="cc-recent_history_limit" type="number" value="${esc(c.recent_history_limit)}"></div>
+            <div class="fg"><label>${this._t("Graph max. pro Wort", "Graph max per word")}</label><input id="cc-graph_max_per_word" type="number" value="${esc(c.graph_max_per_word)}"></div>
+            <div class="fg"><label>${this._t("Graph max. gesamt", "Graph max total")}</label><input id="cc-graph_max_total" type="number" value="${esc(c.graph_max_total)}"></div>
+            <div class="fg"><label>${this._t("HA Buffer-Limit", "HA buffer limit")}</label><input id="cc-ha_buffer_limit" type="number" value="${esc(c.ha_buffer_limit)}"></div>
+            <div class="fg"><label>${this._t("SQLite Archiv-Limit", "SQLite archive limit")}</label><input id="cc-archive_retention_limit" type="number" value="${esc(c.archive_retention_limit)}"></div>
+          </div>
+        </div>
 
-    ${fieldsHtml ? `<div class="fields">${fieldsHtml}</div>` : ""}
+        <div class="card">
+          <h2>${this._t("Nachtwächter, Sprecher & Power", "Archiver, Speakers & Power")}</h2>
+          <div class="form-grid">
+            <div class="fg"><label>${this._t("Tagebuch nach Inaktivität (s)", "Archive after idle (s)")}</label><input id="cc-idle_archive_seconds" type="number" value="${esc(c.idle_archive_seconds)}"></div>
+            <div class="fg"><label>${this._t("Prüfintervall (s)", "Check interval (s)")}</label><input id="cc-idle_check_interval" type="number" value="${esc(c.idle_check_interval)}"></div>
+            <div class="fg"><label>${this._t("Archivar LLM-Timeout (s)", "Archiver LLM timeout (s)")}</label><input id="cc-archiver_timeout_seconds" type="number" value="${esc(c.archiver_timeout_seconds)}"></div>
+            <div class="fg">
+              <label>${this._t("Sleep-Modus", "Sleep mode")}</label>
+              <select id="cc-sleep_mode">
+                <option value="shutdown" ${c.sleep_mode === "shutdown" ? "selected" : ""}>shutdown (${this._t("Herunterfahren", "Power off")})</option>
+                <option value="hibernate" ${c.sleep_mode === "hibernate" ? "selected" : ""}>hibernate (${this._t("Ruhezustand", "Hibernate")})</option>
+                <option value="suspend" ${c.sleep_mode === "suspend" ? "selected" : ""}>suspend (${this._t("Standby Session 0", "Standby")})</option>
+              </select>
+            </div>
+            <div class="fg"><label>${this._t("Hauptsprecher (Admin)", "Primary speaker (Admin)")}</label><input id="cc-primary_speaker" value="${esc(c.primary_speaker)}"></div>
+            <div class="fg"><label>${this._t("Gast-Sprecher", "Guest speaker")}</label><input id="cc-guest_speaker" value="${esc(c.guest_speaker)}"></div>
+            <div class="fg full"><label>${this._t("Flüchtige Präfixe (je Zeile / Komma)", "Ephemeral prefixes (per line / comma)")}</label><textarea id="cc-ephemeral_prefixes" style="min-height:54px;">${esc((c.ephemeral_prefixes || []).join("\n"))}</textarea></div>
+          </div>
+        </div>
 
-    <div class="act-grid" style="margin-top:12px">
-      <button type="button" class="act-tile" data-act="aicore-ping" ${!enabled || panel.busy ? "disabled" : ""}>
-        <strong>${de ? "Verbindung testen" : "Test Connection"}</strong>
-        <span>${de ? "Erreichbarkeit & Latenz prüfen" : "Check reachability & latency"}</span>
-      </button>
-      <button type="button" class="act-tile" data-act="aicore-sync" ${!enabled || panel.busy ? "disabled" : ""}>
-        <strong>${de ? "Jetzt synchronisieren" : "Sync Now"}</strong>
-        <span>${de ? "Fakten & Tagebuch abgleichen" : "Sync facts & diary entries"}</span>
-      </button>
-    </div>
-  </div>`;
-}
+        <div class="card wide">
+          <h2>${this._t("Server & Datenbank-Pfade (Neustart erforderlich)", "Server & Database Paths (restart required)")}</h2>
+          <div class="form-grid">
+            <div class="fg"><label>Bind-Host</label><input id="cc-server_host" class="mono" value="${esc(c.server_host)}"></div>
+            <div class="fg"><label>${this._t("Server-Port", "Server port")}</label><input id="cc-server_port" type="number" value="${esc(c.server_port)}"></div>
+            <div class="fg"><label>${this._t("ChromaDB Pfad", "ChromaDB path")}</label><input id="cc-chroma_path" class="mono" value="${esc(c.chroma_path)}"></div>
+            <div class="fg"><label>ChromaDB Collection</label><input id="cc-chroma_collection" class="mono" value="${esc(c.chroma_collection)}"></div>
+            <div class="fg"><label>${this._t("KùzuDB Pfad", "KùzuDB path")}</label><input id="cc-kuzu_path" class="mono" value="${esc(c.kuzu_path)}"></div>
+            <div class="fg"><label>${this._t("SQLite Buffer-Datei", "SQLite buffer file")}</label><input id="cc-db_name" class="mono" value="${esc(c.db_name)}"></div>
+          </div>
+          <div class="row" style="justify-content:flex-end; margin-top:14px;">
+            <button class="btn" data-act="core-cfg-save">${this._t("AI Core Konfiguration live speichern", "Save AI Core configuration live")}</button>
+          </div>
+        </div>
+      </div>`;
+  },
 
-export async function handleAiCoreAction(panel, act) {
-  const de = panel.lang === "de";
-  panel.busy = true;
-  panel.render();
-  try {
-    if (act === "aicore-ping") {
-      const res = await panel._ws("ai_plugin/ai_core/ping", {
-        url: panel.draft?.ai_core_url || "",
-        token: panel.draft?.ai_core_token || ""
-      });
-      const ms = res?.latency_ms != null ? ` (${Math.round(res.latency_ms)} ms)` : "";
-      panel.toast(
-        res?.ok !== false
-          ? `${de ? "Alice Core erreichbar" : "Alice Core reachable"}${ms}`
-          : res?.error || (de ? "Alice Core nicht erreichbar" : "Alice Core unreachable"),
-        res?.ok === false
-      );
-      await panel.loadState(true);
+  _viewAICorePrompt() {
+    const c = this._coreConfig;
+    if (!c) return `<div class="loading">${this._t("Lade Archivar-Prompt…", "Loading archiver prompt…")}</div>`;
+    return `<div class="card">
+      <h2>${this._t("Archivar-Prompt (Tagebuch & Fakten-Extraktion)", "Archiver Prompt (Diary & Fact Extraction)")}</h2>
+      <div class="sub">${this._t(
+        "Klicke auf einen Platzhalter zum Einfügen. Änderungen greifen sofort für den nächsten Archivar-Lauf.",
+        "Click any placeholder to insert it. Changes apply immediately on the next archiver run."
+      )}</div>
+      <div class="chips" id="cc-prompt-chips" style="margin-bottom:10px;">${this._promptChipsHtml(c.archiver_prompt || "")}</div>
+      <textarea id="cc-archiver_prompt" style="min-height:420px;">${esc(c.archiver_prompt || "")}</textarea>
+      <div class="row wrap" style="justify-content:flex-end; margin-top:12px;">
+        <button class="btn danger sm" data-act="core-prompt-reset">${this._t("Auf Standard zurücksetzen", "Reset to default")}</button>
+        <button class="btn" data-act="core-prompt-save">${this._t("Prompt speichern", "Save prompt")}</button>
+      </div>
+    </div>`;
+  },
+
+  _promptChipsHtml(text) {
+    return PROMPT_PLACEHOLDERS.map((ph) => {
+      const ok = text.includes(ph);
+      return `<button type="button" class="chip ${ok ? "g" : "r"}" data-act="insert-ph" data-ph="${ph}">${ph} ${ok ? "✓" : "!"}</button>`;
+    }).join("");
+  },
+
+  _viewAICoreSecurity() {
+    const c = this._coreConfig;
+    const sec = this._coreSecrets || {};
+    if (!c) return `<div class="loading">${this._t("Lade Sicherheitseinstellungen…", "Loading security settings…")}</div>`;
+    const ha = sec.HA_TOKEN || {};
+    const adm = sec.ADMIN_API_KEY || {};
+
+    return `
+      <div class="cols-3">
+        <div class="card">
+          <h2>${this._t("Endpunkt-Schutz", "Endpoint Protection")}</h2>
+          <div class="sub">${this._t("Bearer-Schutz direkt auf AI Core umschalten.", "Toggle Bearer authentication per endpoint on AI Core.")}</div>
+          <div class="list">
+            ${[
+              ["protect_sleep", "POST /sleep", this._t("Herunterfahren / Standby absichern", "Protect shutdown / standby")],
+              ["protect_wake", "POST /wake", this._t("Aufwach-Signal absichern", "Protect wake signal")],
+              ["protect_chat", "POST /v1/chat/completions", this._t("Schützt auch /api/chat", "Also protects /api/chat")],
+              ["protect_tts", "POST /v1/audio/speech", this._t("TTS Proxy & /v1/voices", "TTS proxy & /v1/voices")],
+              ["protect_models", "GET /v1/models & /api/tags", this._t("Modell-Discovery absichern", "Protect model discovery")],
+            ]
+              .map(
+                ([k, t, d]) => `
+              <div class="trow">
+                <div><div class="tt mono">${t}</div><div class="td">${d}</div></div>
+                <label class="switch mag"><input id="cs-${k}" type="checkbox" ${c[k] ? "checked" : ""}><i></i></label>
+              </div>`
+              )
+              .join("")}
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Secrets Manager (AI Core)</h2>
+          <div class="sub">${this._t(
+            "Write-Only in .secrets.env. Bei Key-Rotation synchronisiert Home Assistant den neuen Key automatisch.",
+            "Write-only in .secrets.env. Rotating the key automatically syncs it back into Home Assistant."
+          )}</div>
+          <div class="fg" style="margin-bottom:12px;">
+            <label><span>HA_TOKEN</span><span class="mono" style="color:${ha.configured ? "var(--lime)" : "var(--amber)"}">${esc(ha.configured ? ha.masked : this._t("nicht gesetzt", "not set"))}</span></label>
+            <div class="row">
+              <input id="cs-ha-token" type="password" placeholder="${this._t("Neuen HA-Token setzen…", "Set new HA token…")}">
+              <button class="btn sm" data-act="core-secret-set" data-key="HA_TOKEN">${this._t("Setzen", "Set")}</button>
+            </div>
+          </div>
+          <div class="fg" style="margin-bottom:12px;">
+            <label><span>ADMIN_API_KEY</span><span class="mono" style="color:var(--cyan)">${esc(adm.configured ? adm.masked : this._t("nicht gesetzt", "not set"))}</span></label>
+            <div class="row">
+              <input id="cs-admin-key" type="password" placeholder="${this._t("Eigenen Key (min. 16 Zeichen)…", "Custom key (min. 16 chars)…")}">
+              <button class="btn ghost sm" data-act="core-secret-set" data-key="ADMIN_API_KEY">${this._t("Setzen", "Set")}</button>
+            </div>
+          </div>
+          <button class="btn mag" style="width:100%;" data-act="core-secret-rotate">${this._t("ADMIN_API_KEY rotieren (Auto-Sync)", "Rotate ADMIN_API_KEY (Auto-Sync)")}</button>
+          ${this._rotatedKey ? `<div class="notice cyan" style="margin-top:10px;"><b>${this._t("Neuer Key (automatisch in HA gespeichert):", "New key (auto-synced to HA):")}</b><br><code class="mono" style="word-break:break-all;">${esc(this._rotatedKey)}</code></div>` : ""}
+        </div>
+
+        <div class="card">
+          <h2>${this._t("Netzwerk, IP-Whitelist & CORS", "Network, IP Whitelist & CORS")}</h2>
+          <div class="trow" style="margin-bottom:10px;">
+            <div><div class="tt">${this._t("IP-Whitelist aktiv", "IP whitelist enabled")}</div><div class="td">${this._t("Blockiert fremde IPs auf AI Core", "Blocks unlisted IPs on AI Core")}</div></div>
+            <label class="switch"><input id="cs-ip_whitelist_enabled" type="checkbox" ${c.ip_whitelist_enabled ? "checked" : ""}><i></i></label>
+          </div>
+          <div class="fg" style="margin-bottom:8px;"><label>${this._t("Erlaubte IPs / Netze", "Allowed IPs / CIDRs")}</label><textarea id="cs-ip_whitelist" style="min-height:54px;">${esc((c.ip_whitelist || []).join("\n"))}</textarea></div>
+          <div class="fg" style="margin-bottom:8px;"><label>${this._t("Vertraute Proxys", "Trusted proxies")}</label><textarea id="cs-trusted_proxies" style="min-height:48px;">${esc((c.trusted_proxies || []).join("\n"))}</textarea></div>
+          <div class="fg" style="margin-bottom:12px;"><label>CORS Allowed Origins</label><textarea id="cs-allowed_origins" style="min-height:48px;">${esc((c.allowed_origins || []).join("\n"))}</textarea></div>
+          <button class="btn" style="width:100%;" data-act="core-sec-save">${this._t("Sicherheit & Schutz speichern", "Save security settings")}</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="row wrap" style="justify-content:space-between; margin-bottom:8px;">
+          <h2 style="margin:0; flex:1;">AI Core Manifest</h2>
+          <button class="btn ghost sm" data-act="core-manifest">${this._t("Manifest abrufen", "Fetch manifest")}</button>
+        </div>
+        ${this._coreManifest ? `<pre class="manifest">${esc(JSON.stringify(this._coreManifest, null, 2))}</pre>` : `<div class="small">${this._t("Klicke auf „Manifest abrufen“, um die Capabilities deines AI-Core-Endpunkts anzuzeigen.", "Click 'Fetch manifest' to inspect your AI Core endpoint capabilities.")}</div>`}
+      </div>`;
+  },
+
+  _viewAICoreLogs() {
+    return `<div class="card">
+      <div class="row wrap" style="justify-content:space-between; margin-bottom:10px;">
+        <h2 style="margin:0; flex:1;">${this._t("AI Core Live-Protokoll", "AI Core Live Logs")}</h2>
+        <select id="cc-log-level" style="width:auto;">
+          <option value="ALL" ${this._logLevel === "ALL" ? "selected" : ""}>${this._t("Alle Level", "All levels")}</option>
+          <option value="INFO" ${this._logLevel === "INFO" ? "selected" : ""}>INFO</option>
+          <option value="WARN" ${this._logLevel === "WARN" ? "selected" : ""}>WARN</option>
+          <option value="ERROR" ${this._logLevel === "ERROR" ? "selected" : ""}>ERROR</option>
+        </select>
+        <input id="cc-log-search" type="search" placeholder="${this._t("Logs filtern…", "Filter logs…")}" value="${esc(this._logFilter)}" style="width:200px;">
+        <button class="btn ghost sm" data-act="core-logs-refresh">${this._t("Aktualisieren", "Refresh")}</button>
+      </div>
+      <div class="logbox" id="cc-log-box">${this._coreLogsHtml()}</div>
+    </div>`;
+  },
+
+  _coreLogsHtml() {
+    const q = this._logFilter.trim().toLowerCase();
+    const list = (this._coreLogs || []).filter((e) => {
+      if (this._logLevel !== "ALL" && e.level !== this._logLevel) return false;
+      if (q && !`${e.tag} ${e.message} ${e.ts}`.toLowerCase().includes(q)) return false;
       return true;
-    }
+    });
+    if (!list.length) return `<div class="empty">${this._t("Keine passenden Log-Einträge.", "No matching log entries.")}</div>`;
+    return list
+      .map(
+        (e) => `<div class="lline ${esc(e.level)}">
+          <span class="ts">${esc(e.ts)}</span>
+          <span class="tg">[${esc(e.tag)}]</span>
+          <span class="mg">${esc(e.message)}</span>
+        </div>`
+      )
+      .join("");
+  },
 
-    if (act === "aicore-sync") {
-      const res = await panel._ws("ai_plugin/ai_core/sync", {});
-      panel.toast(
-        res?.message || (de ? "Synchronisation abgeschlossen." : "Synchronization completed."),
-        res?.ok === false
-      );
-      await panel.loadState(true);
-      return true;
-    }
-  } catch (err) {
-    panel.toast(err?.message || String(err), true);
-    return true;
-  } finally {
-    panel.busy = false;
-    panel.render();
-  }
-  return false;
-}
+  _renderCoreLogsOnly() {
+    const box = this.shadowRoot.getElementById("cc-log-box");
+    if (!box) return;
+    box.innerHTML = this._coreLogsHtml();
+    box.scrollTop = box.scrollHeight;
+  },
+};

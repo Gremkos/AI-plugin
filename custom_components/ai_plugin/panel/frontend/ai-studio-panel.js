@@ -1,933 +1,1598 @@
 /*
- * AI Studio — Main Custom Element Panel (Modular Entrypoint)
+ * AI Studio — Unified Control Center & Persistent Agent for AI Plugin & AI Core
+ *
+ * Modular ES Web Component for Home Assistant's sidebar.
+ * Talks exclusively to admin-only `ai_plugin/*` websocket commands.
+ * Secrets (including ADMIN_API_KEY) never leave Home Assistant.
+ * Automatically adapts UI strings to German (de*) or English (default).
  */
 
-import { STYLE } from "./modules/styles.js";
-import {
-  THEME_KEY,
-  AGENT_MODE_KEY,
-  STRINGS,
-  TABS,
-  SUBTABS,
-  esc,
-  fmt,
-  deepEq,
-  strOf,
-  arrOf
-} from "./modules/utils.js";
-import { handleAiCoreAction } from "./modules/aicore.js";
-import {
-  tabDashboard,
-  tabModels,
-  tabMemory,
-  tabVoice,
-  tabTools,
-  tabSystem
-} from "./modules/tabs.js";
-import {
-  initAgentState,
-  loadAgentChats,
-  selectAgentChat,
-  createNewAgentChat,
-  renameAgentChat,
-  deleteAgentChat,
-  toggleAgentMemory,
-  handleAgentFiles,
-  stopAgentMessage,
-  sendAgentMessage,
-  scrollAgentBottom,
-  renderAgentWorkspace
-} from "./modules/agent.js";
-
-const NO_ENTRY_WS = new Set([
-  "ai_plugin/agent/list",
-  "ai_plugin/agent/get",
-  "ai_plugin/agent/new",
-  "ai_plugin/agent/rename",
-  "ai_plugin/agent/delete",
-  "ai_plugin/agent/stop",
-  "ai_plugin/agent/set_memory",
-  "ai_plugin/agent/settings/get",
-  "ai_plugin/agent/settings/set"
-]);
+import { TABS, esc, parseList, icon } from "./utils.js";
+import { STYLE } from "./styles.js";
+import { formMethods } from "./forms.js";
+import { tabMethods } from "./tabs.js";
+import { aicoreMethods } from "./aicore.js";
+import { agentMethods } from "./agent.js";
 
 class AIStudioPanel extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
-    this._hass = null;
-    this.narrow = false;
-    this.entries = [];
-    this.entryId = null;
-    this.state = null;
-    this.saved = {};
-    this.draft = {};
-    this.errors = {};
-    this.revealed = {};
-    this.tab = "dashboard";
-    this.sub = {
-      models: "llm",
-      memory: "facts",
-      voice: "pipeline",
-      tools: "builtin",
-      system: "actions"
-    };
-    this.busy = false;
-    this.modelOpen = null;
-    this.modelFilter = false;
-    this.factFilter = "";
-    this.graphFilter = "";
-    this.newFactOwner = "User";
-    this.logLevel = "ALL";
-    this.logFilter = "";
-    this.toastMsg = null;
-    this.toastBad = false;
-    this._toastTimer = null;
-    this._confirmRes = null;
-    this.confirmModal = null;
+    this._tab = this._savedTab();
+    this._theme = this._savedTheme();
+    this._agentMode = false;
+    this._coreSub = "config"; // config | prompt | security | logs
+    this._memSub = "core_buffer"; // core_buffer | core_diary | core_graph | plugin
 
-    this.theme = localStorage.getItem(THEME_KEY) || "glass";
-    this.agentMode = localStorage.getItem(AGENT_MODE_KEY) === "1";
-    initAgentState(this);
+    this._entryId = null;
+    this._entries = [];
+    this._status = null;
+    this._settings = null;
+    this._edits = {};
+    this._errors = {};
+
+    this._voice = null;
+    this._memory = null;
+    this._mcp = null;
+    this._mcpEdit = null;
+    this._models = null;
+
+    // AI Core state
+    this._coreStatus = null;
+    this._coreConfig = null;
+    this._coreRestartFields = [];
+    this._coreSecrets = null;
+    this._coreLogs = [];
+    this._coreModels = [];
+    this._coreManifest = null;
+    this._coreTestResult = null;
+    this._rotatedKey = null;
+
+    // AI Core Memory state
+    this._coreMemSearch = "";
+    this._coreBufFilter = "all";
+    this._coreMemData = null;
+    this._coreMemError = null;
+    this._coreMemReqId = 0;
+    this._logFilter = "";
+    this._logLevel = "ALL";
+
+    // Agent / Chat state
+    this._agentChats = [];
+    this._agentChat = null; // full active chat {id, title, memory, entry_id, messages: []}
+    this._agentMemory = true;
+    this._agentDraft = "";
+    this._agentPendingImgs = []; // [{data, mime_type, thumb}]
+    this._agentPendingFiles = []; // [{name, content, size, ext}]
+    this._agentStreaming = false;
+    this._agentStreamText = "";
+    this._agentUnsub = null;
+    this._agentSideOpen = false;
+    this._agentLoaded = false;
+    this._codeBlocks = [];
+    this._renameChatId = null;
+    this._agentSettings = null;
+
+    this._busy = false;
+    this._started = false;
+    this._confirmResolve = null;
   }
 
-  set hass(val) {
-    const first = !this._hass && Boolean(val);
-    this._hass = val;
-    if (first) {
-      this._bootstrap();
+  set hass(hass) {
+    this._hass = hass;
+    if (!this._started) {
+      this._started = true;
+      this._boot();
     }
   }
-
   get hass() {
     return this._hass;
   }
-
-  set narrow(val) {
-    this._narrow = Boolean(val);
-    if (this._narrow) this.setAttribute("narrow", "");
-    else this.removeAttribute("narrow");
+  set narrow(v) {
+    this.toggleAttribute("narrow", !!v);
   }
-
-  get narrow() {
-    return this._narrow;
-  }
-
-  get lang() {
-    const l = this._hass?.language || navigator.language || "en";
-    return l.toLowerCase().startsWith("de") ? "de" : "en";
-  }
-
-  t(key) {
-    return STRINGS[this.lang]?.[key] || STRINGS.en[key] || key;
-  }
+  set panel(_v) {}
+  set route(_v) {}
 
   connectedCallback() {
-    this._applyHostAttrs();
-    this.render();
-    if (this._hass && !this.state) {
-      this._bootstrap();
-    }
+    this._timer = setInterval(() => this._tick(), 5000);
+    this._vis = () => document.visibilityState === "visible" && this._tick();
+    document.addEventListener("visibilitychange", this._vis);
   }
 
   disconnectedCallback() {
-    if (typeof this._agentUnsub === "function") {
+    clearInterval(this._timer);
+    document.removeEventListener("visibilitychange", this._vis);
+    this._stopAgentStream();
+  }
+
+  _isDe() {
+    const lang = String(this._hass?.language || navigator.language || "en").toLowerCase();
+    return lang.startsWith("de");
+  }
+
+  _t(de, en) {
+    return this._isDe() ? de : en;
+  }
+
+  _savedTheme() {
+    try {
+      const t = localStorage.getItem("ai_studio_panel_theme");
+      if (t === "ai_studio" || t === "home_assistant") return t;
+    } catch (_e) {
+      /* ignore */
+    }
+    return "ai_studio";
+  }
+
+  _hasLocalTheme() {
+    try {
+      const t = localStorage.getItem("ai_studio_panel_theme");
+      return t === "ai_studio" || t === "home_assistant";
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  _applyTheme(theme, persist = true) {
+    const resolved = theme === "home_assistant" ? "home_assistant" : "ai_studio";
+    this._theme = resolved;
+    this.setAttribute("theme", resolved);
+    if (persist) {
       try {
-        this._agentUnsub();
-      } catch {
-        // ignore
+        localStorage.setItem("ai_studio_panel_theme", resolved);
+      } catch (_e) {
+        /* ignore */
       }
-      this._agentUnsub = null;
+    }
+    this._renderThemeButton();
+  }
+
+  _renderThemeButton() {
+    const btn = this.shadowRoot?.getElementById("htheme");
+    if (!btn) return;
+    if (this._theme === "home_assistant") {
+      btn.innerHTML = `${icon("M3 10.5L12 3l9 7.5V21h-6v-6H9v6H3z", 13)}${this._t("HA-Design", "HA Theme")}`;
+      btn.title = this._t("Auf AI Studio Glas-Design umschalten", "Switch to AI Studio glass theme");
+    } else {
+      btn.innerHTML = `${icon("M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8z", 13)}AI Studio`;
+      btn.title = this._t("Auf Home Assistant Design umschalten", "Switch to Home Assistant theme");
     }
   }
 
-  _applyHostAttrs() {
-    if (this.theme === "home_assistant") {
-      this.setAttribute("theme", "home_assistant");
-    } else {
-      this.removeAttribute("theme");
-    }
-    if (this.agentMode) {
-      this.setAttribute("agent-mode", "");
-    } else {
-      this.removeAttribute("agent-mode");
-    }
+  _renderAgentButton() {
+    const btn = this.shadowRoot?.getElementById("hagent");
+    if (!btn) return;
+    btn.classList.toggle("on", this._agentMode);
+    btn.innerHTML = `${icon("M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z", 13)}Agent`;
+    btn.title = this._agentMode
+      ? this._t("Zurück zum AI Studio", "Back to AI Studio")
+      : this._t("Agent-Chat öffnen", "Open Agent chat");
   }
 
-  async _ws(type, payload = {}) {
-    if (!this._hass) throw new Error("Home Assistant connection not ready");
-    const msg = { type, ...payload };
-    if (this.entryId && !NO_ENTRY_WS.has(type) && msg.entry_id === undefined) {
-      msg.entry_id = this.entryId;
+  _savedTab() {
+    try {
+      const t = localStorage.getItem("ai_studio_panel_tab");
+      if (TABS.some((x) => x.id === t)) return t;
+    } catch (_e) {
+      /* ignore */
+    }
+    return "studio";
+  }
+
+  _ws(type, data = {}) {
+    const msg = { type, ...data };
+    const noEntry = new Set([
+      "ai_plugin/entries",
+      "ai_plugin/mcp/preset",
+      "ai_plugin/memory/forget",
+      "ai_plugin/memory/edit",
+      "ai_plugin/agent/list",
+      "ai_plugin/agent/get",
+      "ai_plugin/agent/create",
+      "ai_plugin/agent/update",
+      "ai_plugin/agent/delete",
+      "ai_plugin/agent/settings/get",
+      "ai_plugin/agent/settings/save",
+    ]);
+    if (this._entryId && !("entry_id" in msg) && !noEntry.has(type)) {
+      msg.entry_id = this._entryId;
     }
     return this._hass.callWS(msg);
   }
 
-  async _bootstrap() {
-    try {
-      const res = await this._hass.callWS({ type: "ai_plugin/studio/entries" });
-      this.entries = arrOf(res?.entries);
-      if (!this.entryId && this.entries.length) {
-        this.entryId = this.entries[0].entry_id;
-      }
-      if (this.entryId) {
-        await this.loadState();
-      } else {
-        this.state = { empty: true };
-        this.render();
-      }
-      if (this.agentMode) {
-        await loadAgentChats(this);
-      }
-    } catch (err) {
-      // Fallback: try direct state fetch without entries endpoint
-      try {
-        await this.loadState();
-        if (this.agentMode) await loadAgentChats(this);
-      } catch (e2) {
-        this.state = { error: err?.message || e2?.message || String(err) };
-        this.render();
-      }
-    }
-  }
-
-  async loadState(keepDraft = false) {
-    const res = await this._ws("ai_plugin/studio/state", {});
-    this.state = res || {};
-    if (!this.entryId && res?.entry_id) {
-      this.entryId = res.entry_id;
-    }
-    const opts = structuredClone(res?.options || res?.config || {});
-    if (!Array.isArray(opts.mcp_servers)) opts.mcp_servers = [];
-    this.saved = structuredClone(opts);
-    if (!keepDraft) {
-      this.draft = structuredClone(opts);
-      this.errors = {};
-    }
-    this.render();
-  }
-
-  hasDirty() {
-    return !deepEq(this.draft, this.saved);
-  }
-
-  toast(msg, bad = false) {
-    this.toastMsg = msg;
-    this.toastBad = Boolean(bad);
-    clearTimeout(this._toastTimer);
-    this._toastTimer = setTimeout(() => {
-      this.toastMsg = null;
-      this.render();
-    }, 3800);
-    this.render();
-  }
-
-  confirm(title, message) {
+  _confirm(title, text, okLabel, danger = false) {
+    const confirmLabel = okLabel || this._t("Bestätigen", "Confirm");
     return new Promise((resolve) => {
-      this._confirmRes = resolve;
-      this.confirmModal = {
-        title: title || this.t("confirmDefault"),
-        message: message || this.t("confirmMsg")
-      };
-      this.render();
+      this._confirmResolve = resolve;
+      const box = this.shadowRoot.getElementById("modal-slot");
+      box.innerHTML = `
+        <div class="overlay">
+          <div class="modal">
+            <h3>${esc(title)}</h3>
+            <div class="small" style="font-size:13.5px; color:var(--text);">${esc(text)}</div>
+            <div class="row" style="justify-content:flex-end;">
+              <button class="btn ghost sm" data-act="confirm-no">${this._t("Abbrechen", "Cancel")}</button>
+              <button class="btn ${danger ? "danger" : "mag"} sm" data-act="confirm-yes">${esc(confirmLabel)}</button>
+            </div>
+          </div>
+        </div>`;
     });
   }
 
-  _resolveConfirm(val) {
-    const fn = this._confirmRes;
-    this._confirmRes = null;
-    this.confirmModal = null;
-    this.render();
-    if (fn) fn(Boolean(val));
-  }
-
-  toggleTheme() {
-    this.theme = this.theme === "glass" ? "home_assistant" : "glass";
-    localStorage.setItem(THEME_KEY, this.theme);
-    this._applyHostAttrs();
-    this.toast(
-      this.theme === "home_assistant"
-        ? this.t("themeSwitchedHa")
-        : this.t("themeSwitchedGlass")
-    );
-  }
-
-  async toggleAgentMode(force = null) {
-    this.agentMode = force !== null ? Boolean(force) : !this.agentMode;
-    localStorage.setItem(AGENT_MODE_KEY, this.agentMode ? "1" : "0");
-    this._applyHostAttrs();
-    this.render();
-    if (this.agentMode) {
-      await loadAgentChats(this);
-      scrollAgentBottom(this);
+  _closeConfirm(answer) {
+    const box = this.shadowRoot.getElementById("modal-slot");
+    if (box) box.innerHTML = "";
+    if (this._confirmResolve) {
+      const fn = this._confirmResolve;
+      this._confirmResolve = null;
+      fn(answer);
     }
   }
 
-  async saveOptions() {
-    if (!this.hasDirty()) {
-      this.toast(this.t("noChanges"));
+  async _boot() {
+    this._applyTheme(this._savedTheme(), false);
+    this._renderShell();
+    this._renderThemeButton();
+    this._renderAgentButton();
+    try {
+      this._entries = await this._ws("ai_plugin/entries");
+      const loaded = this._entries.find((e) => e.loaded);
+      this._entryId = (loaded || this._entries[0] || {}).entry_id || null;
+    } catch (e) {
+      this._fatal(e);
       return;
     }
-    this.busy = true;
-    this.errors = {};
-    this.render();
-    try {
-      const res = await this._ws("ai_plugin/studio/save", {
-        options: this.draft
+    if (!this._entryId || !this._entries.some((e) => e.loaded)) {
+      this._fatal({
+        message: this._t(
+          "Keine geladene AI-Plugin-Instanz gefunden. Prüfe Einstellungen → Geräte & Dienste.",
+          "No loaded AI Plugin entry found. Check Settings → Devices & services."
+        ),
       });
-      if (res?.errors && Object.keys(res.errors).length) {
-        this.errors = res.errors;
-        this.toast(this.t("saveFailed"), true);
-      } else {
-        this.saved = structuredClone(this.draft);
-        this.toast(this.t("saved"));
-        await this.loadState(false);
-      }
-    } catch (err) {
-      this.toast(err?.message || this.t("saveFailed"), true);
-    } finally {
-      this.busy = false;
-      this.render();
+      return;
+    }
+    await this._loadAll();
+  }
+
+  async _loadAll() {
+    await Promise.all([this._loadStatus(), this._loadSettings(), this._loadCoreStatus()]);
+    if (!this._coreEnabled() && this._memSub.startsWith("core_")) {
+      this._memSub = "plugin";
+    }
+    this._render();
+    if (!this._agentMode) {
+      this._loadTabData();
     }
   }
 
-  discardOptions() {
-    this.draft = structuredClone(this.saved);
-    this.errors = {};
-    this.render();
+  _coreEnabled() {
+    if (this._coreStatus && typeof this._coreStatus.enabled === "boolean") {
+      return this._coreStatus.enabled;
+    }
+    return Boolean(this._status?.ai_core?.enabled);
   }
 
-  async _handleAction(act, el) {
-    if (await handleAiCoreAction(this, act)) return;
-
-    const de = this.lang === "de";
-
-    if (act === "toggle-theme") {
-      this.toggleTheme();
-      return;
-    }
-    if (act === "toggle-agent") {
-      await this.toggleAgentMode();
-      return;
-    }
-    if (act === "save") {
-      await this.saveOptions();
-      return;
-    }
-    if (act === "discard") {
-      this.discardOptions();
-      return;
-    }
-    if (act === "reveal") {
-      const k = el.dataset.k;
-      this.revealed[k] = !this.revealed[k];
-      this.render();
-      return;
-    }
-    if (act === "combo") {
-      const k = el.dataset.k;
-      this.modelOpen = this.modelOpen === k ? null : k;
-      this.modelFilter = false;
-      this.render();
-      return;
-    }
-
-    // Agent actions
-    if (act === "agent-new") return createNewAgentChat(this);
-    if (act === "agent-side") {
-      this.agentSideOpen = !this.agentSideOpen;
-      this.render();
-      return;
-    }
-    if (act === "agent-attach") {
-      this.shadowRoot?.getElementById("agent-file-input")?.click();
-      return;
-    }
-    if (act === "agent-send") return sendAgentMessage(this);
-    if (act === "agent-stop") return stopAgentMessage(this);
-
-    // MCP mutations in draft
-    if (act === "mcp-add") {
-      const list = arrOf(this.draft.mcp_servers);
-      this.draft.mcp_servers = [
-        ...list,
-        { command: "", args: [], env: {}, disabled: false }
-      ];
-      this.render();
-      return;
-    }
-    if (act === "mcp-del") {
-      const i = Number(el.dataset.i);
-      this.draft.mcp_servers = arrOf(this.draft.mcp_servers).filter((_, idx) => idx !== i);
-      this.render();
-      return;
-    }
-    if (act === "env-add") {
-      const i = Number(el.dataset.i);
-      const list = structuredClone(arrOf(this.draft.mcp_servers));
-      if (list[i]) {
-        list[i].env ||= {};
-        let k = "NEW_VAR";
-        let n = 1;
-        while (k in list[i].env) k = `NEW_VAR_${++n}`;
-        list[i].env[k] = "";
-        this.draft.mcp_servers = list;
-        this.render();
-      }
-      return;
-    }
-    if (act === "env-del") {
-      const i = Number(el.dataset.i);
-      const ek = el.dataset.ek;
-      const list = structuredClone(arrOf(this.draft.mcp_servers));
-      if (list[i]?.env) {
-        delete list[i].env[ek];
-        this.draft.mcp_servers = list;
-        this.render();
-      }
-      return;
-    }
-
-    // Backend WS actions
-    this.busy = true;
-    this.render();
+  async _loadStatus() {
     try {
-      if (act === "rescan") {
-        const res = await this._ws("ai_plugin/studio/models", {});
-        if (this.state && res?.models) this.state.models = res.models;
-        this.toast(
-          de
-            ? `${arrOf(res?.models).length} Modelle gefunden.`
-            : `Found ${arrOf(res?.models).length} models.`
-        );
-      } else if (act === "reload") {
-        await this._ws("ai_plugin/studio/reload", {});
-        this.toast(this.t("reloaded"));
-        await this.loadState(true);
-      } else if (act === "reindex") {
-        await this._ws("ai_plugin/studio/reindex", {});
-        this.toast(de ? "Suchindex neu aufgebaut." : "Search index rebuilt.");
-      } else if (act === "mcp-reload") {
-        await this._ws("ai_plugin/studio/mcp_reload", {});
-        this.toast(this.t("reloaded"));
-        await this.loadState(true);
-      } else if (act === "fact-add") {
-        const ownerEl = this.shadowRoot?.getElementById("new-fact-owner");
-        const textEl = this.shadowRoot?.getElementById("new-fact-text");
-        const owner = strOf(ownerEl?.value, "User").trim() || "User";
-        const fact = strOf(textEl?.value).trim();
-        this.newFactOwner = owner;
-        if (fact) {
-          await this._ws("ai_plugin/studio/fact_add", { owner, fact });
-          if (textEl) textEl.value = "";
-          await this.loadState(true);
-        }
-      } else if (act === "fact-del") {
-        await this._ws("ai_plugin/studio/fact_delete", { id: el.dataset.id });
-        await this.loadState(true);
-      } else if (act === "graph-add") {
-        const sEl = this.shadowRoot?.getElementById("new-tr-s");
-        const pEl = this.shadowRoot?.getElementById("new-tr-p");
-        const oEl = this.shadowRoot?.getElementById("new-tr-o");
-        const subject = strOf(sEl?.value).trim();
-        const predicate = strOf(pEl?.value).trim();
-        const object = strOf(oEl?.value).trim();
-        if (subject && predicate && object) {
-          await this._ws("ai_plugin/studio/graph_add", { subject, predicate, object });
-          if (sEl) sEl.value = "";
-          if (pEl) pEl.value = "";
-          if (oEl) oEl.value = "";
-          await this.loadState(true);
-        }
-      } else if (act === "graph-del") {
-        await this._ws("ai_plugin/studio/graph_delete", { id: el.dataset.id });
-        await this.loadState(true);
-      } else if (act === "diary-run") {
-        await this._ws("ai_plugin/studio/diary_run", {});
-        this.toast(de ? "Tagebuch erstellt." : "Diary entry created.");
-        await this.loadState(true);
-      } else if (act === "diary-del") {
-        await this._ws("ai_plugin/studio/diary_delete", { id: el.dataset.id });
-        await this.loadState(true);
-      } else if (act === "history-clear") {
-        const ok = await this.confirm(
-          de ? "Verlauf leeren" : "Clear History",
-          de ? "Kurzzeit-Gesprächsverlauf wirklich löschen?" : "Clear short-term conversation buffer?"
-        );
-        if (ok) {
-          await this._ws("ai_plugin/studio/history_clear", {});
-          this.toast(this.t("cleared"));
-          await this.loadState(true);
-        }
-      } else if (act === "speaker-del") {
-        await this._ws("ai_plugin/studio/speaker_delete", { name: el.dataset.name });
-        await this.loadState(true);
-      } else if (act === "face-del") {
-        await this._ws("ai_plugin/studio/face_delete", { name: el.dataset.name });
-        await this.loadState(true);
-      } else if (act === "logs-refresh") {
-        await this.loadState(true);
-      } else if (act === "logs-clear") {
-        await this._ws("ai_plugin/studio/logs_clear", {});
-        this.toast(this.t("cleared"));
-        await this.loadState(true);
-      } else if (act === "export") {
-        const data = await this._ws("ai_plugin/studio/export", {});
-        const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = `ai-studio-backup-${new Date().toISOString().slice(0, 10)}.json`;
-        a.click();
-        URL.revokeObjectURL(url);
-        this.toast(this.t("exported"));
-      } else if (act === "import-trigger") {
-        this.shadowRoot?.getElementById("import-file")?.click();
-      } else if (act === "reset-defaults") {
-        const ok = await this.confirm(
-          de ? "Werkseinstellungen" : "Reset Defaults",
-          de ? "Alle Einstellungen auf Standard zurücksetzen?" : "Reset all options to defaults?"
-        );
-        if (ok) {
-          await this._ws("ai_plugin/studio/reset", {});
-          this.toast(this.t("saved"));
-          await this.loadState(false);
-        }
-      }
-    } catch (err) {
-      this.toast(err?.message || String(err), true);
-    } finally {
-      this.busy = false;
-      this.render();
+      this._status = await this._ws("ai_plugin/status");
+    } catch (e) {
+      this._status = { error: e.message || String(e) };
     }
   }
 
-  _bindEvents() {
-    const root = this.shadowRoot;
-    if (!root) return;
-
-    root.addEventListener("click", (e) => {
-      const target = e.target;
-      if (!(target instanceof Element)) return;
-
-      // Close open model dropdown on outside click
-      if (this.modelOpen && !target.closest(".combo")) {
-        this.modelOpen = null;
-        this.render();
+  async _loadSettings() {
+    try {
+      const res = await this._ws("ai_plugin/settings", { language: this._hass.language });
+      const sections = {};
+      for (const s of res.sections) sections[s.id] = s;
+      this._settings = sections;
+      const theme = sections.system_fallback?.values?.panel_theme;
+      if (theme && !this._hasLocalTheme()) {
+        this._applyTheme(theme, false);
       }
-
-      const copyBtn = target.closest("[data-copy]");
-      if (copyBtn) {
-        const code = decodeURIComponent(copyBtn.dataset.copy || "");
-        navigator.clipboard?.writeText(code);
-        this.toast(this.t("agentCopied"));
-        return;
-      }
-
-      const pick = target.closest("[data-model-pick]");
-      if (pick) {
-        const k = pick.dataset.modelPick;
-        this.draft[k] = pick.dataset.val;
-        this.modelOpen = null;
-        this.render();
-        return;
-      }
-
-      const tabBtn = target.closest("[data-nav]");
-      if (tabBtn) {
-        this.tab = tabBtn.dataset.nav;
-        this.render();
-        return;
-      }
-
-      const subBtn = target.closest("[data-sub]");
-      if (subBtn) {
-        this.sub[subBtn.dataset.tab] = subBtn.dataset.sub;
-        this.render();
-        return;
-      }
-
-      const confirmBtn = target.closest("[data-confirm]");
-      if (confirmBtn) {
-        this._resolveConfirm(confirmBtn.dataset.confirm === "1");
-        return;
-      }
-
-      // Agent chat sidebar & attachments
-      const rmImg = target.closest("[data-agent-rm-img]");
-      if (rmImg) {
-        const idx = Number(rmImg.dataset.agentRmImg);
-        this.agentImages = this.agentImages.filter((_, i) => i !== idx);
-        this.render();
-        return;
-      }
-      const rmFile = target.closest("[data-agent-rm-file]");
-      if (rmFile) {
-        const idx = Number(rmFile.dataset.agentRmFile);
-        this.agentFiles = this.agentFiles.filter((_, i) => i !== idx);
-        this.render();
-        return;
-      }
-      const renBtn = target.closest("[data-agent-rename]");
-      if (renBtn) {
-        e.stopPropagation();
-        renameAgentChat(this, renBtn.dataset.agentRename);
-        return;
-      }
-      const delBtn = target.closest("[data-agent-del]");
-      if (delBtn) {
-        e.stopPropagation();
-        deleteAgentChat(this, delBtn.dataset.agentDel);
-        return;
-      }
-      const selRow = target.closest("[data-agent-select]");
-      if (selRow) {
-        selectAgentChat(this, selRow.dataset.agentSelect);
-        return;
-      }
-
-      const actEl = target.closest("[data-act]");
-      if (actEl) {
-        this._handleAction(actEl.dataset.act, actEl);
-      }
-    });
-
-    root.addEventListener("input", (e) => {
-      const el = e.target;
-      if (!(el instanceof HTMLElement)) return;
-
-      if (el.id === "agent-input") {
-        this.agentInput = el.value;
-        el.style.height = "auto";
-        el.style.height = `${Math.min(el.scrollHeight, 210)}px`;
-        return;
-      }
-
-      if (el.dataset.ui) {
-        this[el.dataset.ui] = el.value;
-        this.render();
-        const ref = root.querySelector(`[data-ui="${el.dataset.ui}"]`);
-        if (ref) {
-          ref.focus();
-          if (typeof ref.setSelectionRange === "function") {
-            const len = ref.value.length;
-            ref.setSelectionRange(len, len);
-          }
-        }
-        return;
-      }
-
-      if (el.dataset.mcp !== undefined) {
-        const idx = Number(el.dataset.mcp);
-        const f = el.dataset.f;
-        const list = structuredClone(arrOf(this.draft.mcp_servers));
-        if (list[idx]) {
-          if (f === "args") {
-            list[idx].args = el.value.trim() ? el.value.trim().split(/\s+/) : [];
-          } else if (f !== "disabled") {
-            list[idx][f] = el.value;
-          }
-          this.draft.mcp_servers = list;
-          this._updateSaveBar();
-        }
-        return;
-      }
-
-      if (el.dataset.env !== undefined) {
-        const idx = Number(el.dataset.env);
-        const oldK = el.dataset.ek;
-        const part = el.dataset.part;
-        const list = structuredClone(arrOf(this.draft.mcp_servers));
-        if (list[idx]?.env) {
-          if (part === "v") {
-            list[idx].env[oldK] = el.value;
-          } else {
-            const newK = el.value.trim();
-            if (newK && newK !== oldK) {
-              const val = list[idx].env[oldK];
-              delete list[idx].env[oldK];
-              list[idx].env[newK] = val;
-              el.dataset.ek = newK;
-            }
-          }
-          this.draft.mcp_servers = list;
-          this._updateSaveBar();
-        }
-        return;
-      }
-
-      const k = el.dataset.k;
-      if (!k) return;
-      const spec = this.state?.schema?.[k];
-      if (!spec) return;
-
-      if (spec.type === "int" || spec.type === "float") {
-        const num = fmt(spec.type, el.value);
-        if (!Number.isNaN(num)) {
-          this.draft[k] = num;
-          root.querySelectorAll(`[data-k="${k}"]`).forEach((peer) => {
-            if (peer !== el) peer.value = num;
-          });
-          this._updateSaveBar();
-        }
-      } else if (spec.type === "list") {
-        this.draft[k] = el.value
-          .split("\n")
-          .map((s) => s.trim())
-          .filter(Boolean);
-        this._updateSaveBar();
-      } else if (spec.type !== "bool") {
-        this.draft[k] = el.value;
-        if (el.dataset.combo) {
-          this.modelOpen = k;
-          this.modelFilter = true;
-        }
-        this._updateSaveBar();
-      }
-    });
-
-    root.addEventListener("change", async (e) => {
-      const el = e.target;
-      if (!(el instanceof HTMLElement)) return;
-
-      if (el.id === "entry-select") {
-        this.entryId = el.value;
-        await this.loadState(false);
-        return;
-      }
-
-      if (el.id === "agent-mem-toggle") {
-        await toggleAgentMemory(this, el.checked);
-        return;
-      }
-
-      if (el.id === "agent-file-input" && el.files?.length) {
-        await handleAgentFiles(this, el.files);
-        el.value = "";
-        return;
-      }
-
-      if (el.id === "import-file" && el.files?.[0]) {
-        try {
-          const raw = await el.files[0].text();
-          const data = JSON.parse(raw);
-          await this._ws("ai_plugin/studio/import", { data });
-          this.toast(this.t("imported"));
-          await this.loadState(false);
-        } catch (err) {
-          this.toast(err?.message || String(err), true);
-        } finally {
-          el.value = "";
-        }
-        return;
-      }
-
-      if (el.dataset.mcp !== undefined && el.dataset.f === "disabled") {
-        const idx = Number(el.dataset.mcp);
-        const list = structuredClone(arrOf(this.draft.mcp_servers));
-        if (list[idx]) {
-          list[idx].disabled = !el.checked;
-          this.draft.mcp_servers = list;
-          this.render();
-        }
-        return;
-      }
-
-      const k = el.dataset.k;
-      if (!k) return;
-      const spec = this.state?.schema?.[k];
-      if (!spec) return;
-
-      if (spec.type === "bool") {
-        this.draft[k] = Boolean(el.checked);
-        this.render();
-      } else if (spec.type === "select") {
-        this.draft[k] = el.value;
-        this.render();
-      }
-    });
-
-    root.addEventListener("keydown", (e) => {
-      const el = e.target;
-      if (el instanceof HTMLElement && el.id === "agent-input") {
-        if (e.key === "Enter" && !e.shiftKey) {
-          e.preventDefault();
-          sendAgentMessage(this);
-        }
-      }
-    });
-
-    root.addEventListener("paste", async (e) => {
-      if (!this.agentMode) return;
-      const items = Array.from(e.clipboardData?.files || []);
-      if (items.length) {
-        e.preventDefault();
-        await handleAgentFiles(this, items);
-      }
-    });
-
-    root.addEventListener("dragover", (e) => {
-      if (!this.agentMode) return;
-      e.preventDefault();
-      if (!this.agentDragOver) {
-        this.agentDragOver = true;
-        root.getElementById("agent-dropzone")?.classList.add("drag-over");
-      }
-    });
-
-    root.addEventListener("dragleave", (e) => {
-      if (!this.agentMode) return;
-      if (e.target === root.getElementById("agent-dropzone")) {
-        this.agentDragOver = false;
-        root.getElementById("agent-dropzone")?.classList.remove("drag-over");
-      }
-    });
-
-    root.addEventListener("drop", async (e) => {
-      if (!this.agentMode) return;
-      e.preventDefault();
-      this.agentDragOver = false;
-      root.getElementById("agent-dropzone")?.classList.remove("drag-over");
-      const files = Array.from(e.dataTransfer?.files || []);
-      if (files.length) {
-        await handleAgentFiles(this, files);
-      }
-    });
-  }
-
-  _updateSaveBar() {
-    const existing = this.shadowRoot?.querySelector(".savebar");
-    const dirty = this.hasDirty();
-    if (dirty && !existing) {
-      this.render();
-    } else if (!dirty && existing) {
-      existing.remove();
+    } catch (e) {
+      this._toast(`${this._t("Einstellungen", "Settings")}: ${e.message || e}`, true);
     }
   }
 
-  _renderBody() {
-    if (!this.state) {
-      return `<div class="loading">${esc(this.t("loading"))}</div>`;
+  async _loadCoreStatus() {
+    try {
+      this._coreStatus = await this._ws("ai_plugin/core/status");
+    } catch (e) {
+      this._coreStatus = { enabled: this._coreEnabled(), online: false, error: e.message || String(e) };
     }
-    if (this.state.empty) {
-      return `<div class="card">
-        <h2>AI Studio</h2>
-        <div class="big">${esc(this.t("noEntry"))}</div>
-        <p class="sub">${esc(this.t("noEntryHint"))}</p>
-      </div>`;
-    }
-    if (this.state.error) {
-      return `<div class="card">
-        <h2>AI Studio</h2>
-        <div class="notice red">${esc(this.state.error)}</div>
-      </div>`;
-    }
-    if (this.agentMode) {
-      return renderAgentWorkspace(this);
-    }
-
-    let content = "";
-    if (this.tab === "dashboard") content = tabDashboard(this);
-    else if (this.tab === "models") content = tabModels(this);
-    else if (this.tab === "memory") content = tabMemory(this);
-    else if (this.tab === "voice") content = tabVoice(this);
-    else if (this.tab === "tools") content = tabTools(this);
-    else if (this.tab === "system") content = tabSystem(this);
-
-    return `<main>${content}</main>`;
   }
 
-  render() {
-    if (!this.shadowRoot) return;
-    if (!this._bound) {
-      this._bound = true;
-      this._bindEvents();
+  async _loadCoreDetails() {
+    await this._loadCoreStatus();
+    if (!this._coreStatus?.online) {
+      this._renderMain();
+      return;
+    }
+    const jobs = [];
+    if (this._coreSub === "config" || this._coreSub === "prompt" || this._coreSub === "security") {
+      jobs.push(
+        this._ws("ai_plugin/core/config")
+          .then((r) => {
+            this._coreConfig = r.config;
+          })
+          .catch(() => {})
+      );
+    }
+    if (this._coreSub === "config") {
+      jobs.push(
+        this._ws("ai_plugin/core/ollama/models")
+          .then((r) => {
+            this._coreModels = r.installed || [];
+          })
+          .catch(() => {})
+      );
+    }
+    if (this._coreSub === "security") {
+      jobs.push(
+        this._ws("ai_plugin/core/secrets")
+          .then((r) => {
+            this._coreSecrets = r.secrets || {};
+          })
+          .catch(() => {})
+      );
+    }
+    if (this._coreSub === "logs") {
+      jobs.push(
+        this._ws("ai_plugin/core/logs", { limit: 180 })
+          .then((r) => {
+            this._coreLogs = r.entries || [];
+          })
+          .catch(() => {})
+      );
+    }
+    await Promise.all(jobs);
+    this._renderMain();
+  }
+
+  async _loadCoreMemory(rerenderListOnly = false) {
+    const reqId = ++this._coreMemReqId;
+    const sub = this._memSub;
+    this._coreMemError = null;
+
+    if (!this._coreEnabled() || !this._coreStatus?.online) {
+      this._coreMemData = { total: 0, items: [] };
+      if (rerenderListOnly) this._renderCoreMemListOnly();
+      else this._renderMain();
+      return;
     }
 
-    const online = Boolean(this.state?.status?.online || this.state?.status?.llm_online);
-    const dirty = !this.agentMode && this.hasDirty();
-    const themeLabel =
-      this.theme === "home_assistant" ? this.t("themeBtnHa") : this.t("themeBtnGlass");
+    try {
+      let data = { total: 0, items: [] };
+      if (sub === "core_buffer") {
+        data = await this._ws("ai_plugin/core/memory/buffer", {
+          q: this._coreMemSearch,
+          archived: this._coreBufFilter,
+          limit: 120,
+        });
+      } else if (sub === "core_diary") {
+        data = await this._ws("ai_plugin/core/memory/diary", {
+          q: this._coreMemSearch,
+          limit: 80,
+        });
+      } else if (sub === "core_graph") {
+        data = await this._ws("ai_plugin/core/memory/graph", {
+          q: this._coreMemSearch,
+          limit: 200,
+        });
+      }
+      if (reqId !== this._coreMemReqId || this._memSub !== sub) return;
+      this._coreMemData = data;
+    } catch (e) {
+      if (reqId !== this._coreMemReqId || this._memSub !== sub) return;
+      this._coreMemData = { total: 0, items: [] };
+      this._coreMemError = e.message || String(e);
+      this._toast(`AI Core Memory: ${this._coreMemError}`, true);
+    }
 
+    if (rerenderListOnly) this._renderCoreMemListOnly();
+    else this._renderMain();
+  }
+
+  async _loadTabData() {
+    if (this._agentMode) return;
+    const t = this._tab;
+    try {
+      if (t === "aicore") {
+        await this._loadCoreDetails();
+        return;
+      }
+      if (t === "voice") this._voice = await this._ws("ai_plugin/voice");
+      if (t === "memory") {
+        await this._loadCoreStatus();
+        if (this._memSub === "plugin") {
+          this._memory = await this._ws("ai_plugin/memory");
+        } else {
+          await this._loadCoreMemory(false);
+          return;
+        }
+      }
+      if (t === "tools" && !this._mcpEdit) {
+        this._mcp = await this._ws("ai_plugin/mcp");
+        this._mcpEdit = JSON.parse(JSON.stringify(this._mcp.servers));
+      }
+    } catch (e) {
+      this._toast(e.message || String(e), true);
+    }
+    this._renderMain();
+  }
+
+  async _tick() {
+    if (document.visibilityState !== "visible" || !this._entryId || this._busy || this._agentMode) return;
+    if (this._tab === "studio") {
+      await Promise.all([this._loadStatus(), this._loadCoreStatus()]);
+      this._renderMain();
+      this._renderHeaderStatus();
+    } else if (this._tab === "aicore" && this._coreSub === "logs" && this._coreEnabled()) {
+      try {
+        const r = await this._ws("ai_plugin/core/logs", { limit: 180 });
+        this._coreLogs = r.entries || [];
+        this._renderCoreLogsOnly();
+      } catch (_e) {
+        /* ignore transient poll error */
+      }
+    }
+  }
+
+  // ── Shell & Header ─────────────────────────────────────────────────────
+
+  _renderShell() {
     this.shadowRoot.innerHTML = `
       <style>${STYLE}</style>
       <div class="page-wrap">
         <header>
-          <button type="button" class="menu" aria-label="Menu" onclick="this.getRootNode().host.dispatchEvent(new CustomEvent('hass-toggle-menu',{bubbles:true,composed:true}))">☰</button>
+          <button class="menu" data-act="menu" title="${this._t("Menü", "Menu")}">${icon("M3 6h18M3 12h18M3 18h18", 22)}</button>
           <div class="brand-mark">AI</div>
           <div class="brand">
             <h1>AI Studio</h1>
-            <small>${esc(this.t("subtitle"))}</small>
+            <small id="sub">AI Plugin &amp; AI Core Control Center</small>
           </div>
           <div class="hspace"></div>
-          ${
-            this.entries.length > 1
-              ? `<select id="entry-select" class="entry">
-                  ${this.entries
-                    .map(
-                      (en) =>
-                        `<option value="${esc(en.entry_id)}" ${en.entry_id === this.entryId ? "selected" : ""}>${esc(en.title || en.entry_id)}</option>`
-                    )
-                    .join("")}
-                </select>`
-              : ""
-          }
-          <span class="pill"><i class="dot ${online ? "ok" : "warn"}"></i>${esc(this.t("live"))}</span>
-          <button type="button" class="pill theme-btn" data-act="toggle-theme">${esc(themeLabel)}</button>
-          <button type="button" class="pill agent-btn ${this.agentMode ? "on" : ""}" data-act="toggle-agent">
-            ${esc(this.agentMode ? this.t("agentBtnBack") : this.t("agentBtn"))}
-          </button>
+          <span id="entrysel"></span>
+          <button type="button" class="pill agent-btn" id="hagent" data-act="toggle-agent"></button>
+          <button type="button" class="pill theme-btn" id="htheme" data-act="toggle-theme" title="${this._t("Design wechseln", "Switch theme")}"></button>
+          <span class="pill" id="hcore"><span class="dot"></span>Core</span>
+          <span class="pill" id="hstatus"><span class="dot"></span>${this._t("Verbinde", "Linking")}</span>
         </header>
-
-        ${
-          !this.agentMode && this.state && !this.state.empty && !this.state.error
-            ? `<nav>
-                ${TABS.map(
-                  (tb) =>
-                    `<button type="button" class="${this.tab === tb.id ? "on" : ""}" data-nav="${tb.id}">
-                      ${esc(tb.label[this.lang] || tb.label.en)}
-                    </button>`
-                ).join("")}
-              </nav>`
-            : ""
-        }
-
-        ${this._renderBody()}
+        <nav id="nav"></nav>
+        <main id="main"><div class="loading">${this._t("Initialisiere AI Studio…", "Initialising AI Studio…")}</div></main>
       </div>
-
-      ${
-        dirty
-          ? `<div class="savebar">
-              <span>${esc(this.t("unsaved"))}</span>
-              <button type="button" class="btn ghost sm" data-act="discard" ${this.busy ? "disabled" : ""}>${esc(this.t("discard"))}</button>
-              <button type="button" class="btn mag sm" data-act="save" ${this.busy ? "disabled" : ""}>${esc(this.t("save"))}</button>
-            </div>`
-          : ""
+      <div id="savebar"></div>
+      <div id="toast"></div>
+      <div id="modal-slot"></div>`;
+    const root = this.shadowRoot;
+    root.addEventListener("click", (e) => this._onClick(e));
+    root.addEventListener("input", (e) => this._onInput(e, false));
+    root.addEventListener("change", (e) => this._onInput(e, true));
+    root.addEventListener("keydown", (e) => this._onKeyDown(e));
+    root.addEventListener("paste", (e) => this._onPaste(e));
+    root.addEventListener("dragover", (e) => {
+      if (!this._agentMode) return;
+      const pane = e.target.closest?.(".agent-main");
+      if (pane) {
+        e.preventDefault();
+        pane.classList.add("drag-over");
       }
+    });
+    root.addEventListener("dragleave", (e) => {
+      const pane = e.target.closest?.(".agent-main");
+      if (pane && !pane.contains(e.relatedTarget)) pane.classList.remove("drag-over");
+    });
+    root.addEventListener("drop", (e) => {
+      if (!this._agentMode) return;
+      const pane = e.target.closest?.(".agent-main");
+      if (!pane) return;
+      e.preventDefault();
+      pane.classList.remove("drag-over");
+      if (e.dataTransfer?.files?.length) this._handleUploadFiles(e.dataTransfer.files);
+    });
+  }
 
-      ${
-        this.toastMsg
-          ? `<div class="toast ${this.toastBad ? "bad" : ""}">${esc(this.toastMsg)}</div>`
-          : ""
-      }
+  _fatal(e) {
+    this.shadowRoot.getElementById("main").innerHTML =
+      `<div class="card"><h2>Offline</h2><div class="sub">${esc(e.message || e)}</div></div>`;
+  }
 
-      ${
-        this.confirmModal
-          ? `<div class="overlay">
-              <div class="modal">
-                <h3>${esc(this.confirmModal.title)}</h3>
-                <div class="small">${esc(this.confirmModal.message)}</div>
-                <div class="row" style="justify-content:flex-end">
-                  <button type="button" class="btn ghost" data-confirm="0">${esc(this.t("cancel"))}</button>
-                  <button type="button" class="btn danger" data-confirm="1">${esc(this.t("apply"))}</button>
-                </div>
-              </div>
-            </div>`
-          : ""
+  _render() {
+    this._renderNav();
+    this._renderHeaderStatus();
+    this._renderMain();
+  }
+
+  _renderNav() {
+    const nav = this.shadowRoot.getElementById("nav");
+    nav.innerHTML = TABS.map((t) => {
+      const dirty = this._tabDirty(t.id);
+      return `<button data-tab="${t.id}" class="${this._tab === t.id ? "on" : ""}">${icon(t.icon, 16)}${t.label}${dirty ? '<span class="badge"></span>' : ""}</button>`;
+    }).join("");
+    const sel = this.shadowRoot.getElementById("entrysel");
+    if (this._entries.length > 1) {
+      sel.innerHTML = `<select class="entry" data-act="entry">${this._entries
+        .map((e) => `<option value="${esc(e.entry_id)}" ${e.entry_id === this._entryId ? "selected" : ""}>${esc(e.title)}</option>`)
+        .join("")}</select>`;
+    } else {
+      sel.innerHTML = "";
+    }
+  }
+
+  _health() {
+    const s = this._status;
+    if (!s || s.error) return ["bad", this._t("Kein Link", "No link")];
+    if (s.offline_for_s > 0) return ["warn", this._t("Assist Fallback", "Assist fallback")];
+    if (!s.health || !s.health.reachable) return ["bad", this._t("Modell Offline", "Model offline")];
+    if (s.health.model_listed === false) return ["warn", this._t("Modell fehlt", "Model missing")];
+    return ["ok", "Online"];
+  }
+
+  _renderHeaderStatus() {
+    this._renderThemeButton();
+    this._renderAgentButton();
+
+    const [cls, text] = this._health();
+    const el = this.shadowRoot.getElementById("hstatus");
+    if (el) el.innerHTML = `<span class="dot ${cls}"></span>${esc(text)}`;
+
+    const cel = this.shadowRoot.getElementById("hcore");
+    if (cel) {
+      if (!this._coreEnabled()) {
+        cel.innerHTML = `<span class="dot"></span>${this._t("Core Aus", "Core Off")}`;
+      } else if (this._coreStatus?.online) {
+        const ol = this._coreStatus.data?.ollama;
+        const label = ol?.active_model_loaded ? "Core · VRAM" : "Core · Online";
+        cel.innerHTML = `<span class="dot cyan"></span>${label}`;
+      } else {
+        cel.innerHTML = `<span class="dot warn"></span>${this._t("Core Schläft", "Core Sleeping")}`;
       }
-    `;
+    }
+
+    const sub = this.shadowRoot.getElementById("sub");
+    if (sub && this._status) {
+      const ver = this._status.version ? `v${this._status.version}` : "";
+      const mod = this._status.model || this._t("kein Modell", "no model");
+      sub.textContent = `${mod}${ver ? ` · ${ver}` : ""}`;
+    }
+  }
+
+  _renderMain() {
+    const main = this.shadowRoot.getElementById("main");
+    if (!main || !this._settings) return;
+    if (this._agentMode) {
+      this._codeBlocks = [];
+      main.innerHTML = this._viewAgent();
+      this._renderSaveBar();
+      return;
+    }
+    const scrollY = this.scrollTop;
+    const views = {
+      studio: () => this._viewStudio(),
+      aicore: () => this._viewAICore(),
+      model: () => this._viewModel(),
+      dialog: () => this._viewDialog(),
+      voice: () => this._viewVoice(),
+      memory: () => this._viewMemory(),
+      tools: () => this._viewTools(),
+    };
+    main.innerHTML = (views[this._tab] || views.studio)();
+    this.scrollTop = scrollY;
+    this._renderSaveBar();
+  }
+
+  _renderSaveBar() {
+    const bar = this.shadowRoot.getElementById("savebar");
+    if (this._agentMode) {
+      bar.innerHTML = "";
+      return;
+    }
+    const dirty = Object.keys(this._edits).filter((k) => Object.keys(this._edits[k]).length);
+    const mcpDirty = this._mcpDirty();
+    if (!dirty.length && !mcpDirty) {
+      bar.innerHTML = "";
+      return;
+    }
+    const names = dirty.map((d) => (this._settings[d] && this._settings[d].title) || d);
+    if (mcpDirty) names.push(this._t("MCP-Server", "MCP servers"));
+    bar.innerHTML = `<div class="savebar">
+      <span>${this._t("Ungespeichert", "Unsaved")}</span>
+      <div class="small">${esc(names.join(" · "))}</div>
+      <button class="btn ghost sm" data-act="discard">${this._t("Verwerfen", "Discard")}</button>
+      <button class="btn sm" data-act="saveall" ${this._busy ? "disabled" : ""}>${this._busy ? this._t("Speichere…", "Saving…") : this._t("Speichern", "Save")}</button>
+    </div>`;
+  }
+
+  _tabDirty(tab) {
+    const map = {
+      aicore: ["ai_core"],
+      model: ["provider", "llm_settings"],
+      dialog: ["vision_audio", "system_fallback"],
+      voice: ["voice"],
+      memory: ["memory"],
+      tools: ["tools", "web_search", "admin_mcp"],
+    };
+    if (tab === "tools" && this._mcpDirty()) return true;
+    return (map[tab] || []).some((s) => this._edits[s] && Object.keys(this._edits[s]).length);
+  }
+
+  // ── Events ─────────────────────────────────────────────────────────────
+
+  _onKeyDown(e) {
+    if (e.target.id === "rename-input") {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        this._submitRenameModal();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        this._closeRenameModal();
+      }
+      return;
+    }
+    if (e.target.id === "ag-set-max-chats" || e.target.id === "ag-set-max-messages") {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        this._submitAgentSettingsModal();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        this._closeAgentSettingsModal();
+      }
+      return;
+    }
+    if (e.target.id === "ag-input" && e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      this._sendAgentMessage();
+    }
+  }
+
+  _onPaste(e) {
+    if (!this._agentMode) return;
+    const files = e.clipboardData?.files;
+    if (files && files.length) {
+      e.preventDefault();
+      this._handleUploadFiles(files);
+    }
+  }
+
+  _onInput(e, isChange) {
+    const t = e.target;
+
+    // Agent live inputs
+    if (t.id === "ag-input") {
+      this._agentDraft = t.value;
+      t.style.height = "auto";
+      t.style.height = `${Math.min(210, Math.max(56, t.scrollHeight))}px`;
+      return;
+    }
+    if (t.id === "ag-set-max-chats") {
+      this._updateAgentSettingsWarning();
+      return;
+    }
+    if (t.id === "ag-file" && isChange) {
+      if (t.files?.length) this._handleUploadFiles(t.files);
+      t.value = "";
+      return;
+    }
+    if (t.id === "ag-mem-toggle" && isChange) {
+      this._agentMemory = t.checked;
+      if (this._agentChat) {
+        this._agentChat.memory = this._agentMemory;
+        this._ws("ai_plugin/agent/update", {
+          chat_id: this._agentChat.id,
+          memory: this._agentMemory,
+        })
+          .then((r) => {
+            if (r?.chat) {
+              this._upsertAgentSummary(r.chat);
+              this._renderAgentSidebarOnly();
+            }
+          })
+          .catch(() => {});
+      }
+      this._renderMain();
+      return;
+    }
+
+    // AI Core live inputs (keep focus intact)
+    if (t.id === "cc-unlock-embed") {
+      const inp = this.shadowRoot.getElementById("cc-embed_model");
+      if (inp) inp.disabled = !t.checked;
+      return;
+    }
+    if (t.id === "cc-archiver_prompt") {
+      const chips = this.shadowRoot.getElementById("cc-prompt-chips");
+      if (chips) chips.innerHTML = this._promptChipsHtml(t.value);
+      return;
+    }
+    if (t.id === "cc-log-search") {
+      this._logFilter = t.value;
+      this._renderCoreLogsOnly();
+      return;
+    }
+    if (t.id === "cc-log-level" && isChange) {
+      this._logLevel = t.value;
+      this._renderCoreLogsOnly();
+      return;
+    }
+    if (t.id === "cm-search") {
+      this._coreMemSearch = t.value;
+      clearTimeout(this._cmTimer);
+      this._cmTimer = setTimeout(() => this._loadCoreMemory(true), 240);
+      return;
+    }
+    if (t.id === "cm-buf-filter" && isChange) {
+      this._coreBufFilter = t.value;
+      this._loadCoreMemory(true);
+      return;
+    }
+
+    if (t.dataset.act === "entry" && isChange) {
+      this._entryId = t.value;
+      this._edits = {};
+      this._mcpEdit = null;
+      this._voice = this._memory = this._mcp = null;
+      this._coreMemData = null;
+      this._loadAll();
+      return;
+    }
+    if (t.dataset.act === "presetpick" && isChange) {
+      this._presetPick = t.value || null;
+      const p = this._mcp && this._mcp.presets.find((x) => x.key === t.value);
+      if (p && !p.needs_value) this._addPreset(p.key);
+      else this._renderMain();
+      return;
+    }
+    if (t.dataset.mcp !== undefined) {
+      const s = this._mcpEdit[+t.dataset.mcp];
+      if (t.dataset.env !== undefined) {
+        const env = s.env[+t.dataset.env];
+        if (t.dataset.ef === "name") {
+          if (env.from === undefined && env.is_set) env.from = env.name;
+          env.name = t.value;
+        } else env.value = t.value;
+      } else if (t.dataset.mf === "args") s.args = t.value.split(/\s+/).filter(Boolean);
+      else s[t.dataset.mf] = t.value;
+      s._dirty = true;
+      this._renderSaveBar();
+      this._renderNav();
+      return;
+    }
+
+    const sid = t.dataset.s, name = t.dataset.f, kind = t.dataset.k;
+    if (!sid || !name || !kind) return;
+    let value;
+    if (kind === "bool") value = t.checked;
+    else if (kind === "num") {
+      value = t.value === "" ? null : Number(t.value);
+      t.parentElement.querySelectorAll(`[data-f="${CSS.escape(name)}"]`).forEach((x) => {
+        if (x !== t) x.value = t.value;
+      });
+    } else value = t.value;
+
+    this._setEdit(sid, name, value);
+    if (kind === "bool" || isChange) {
+      const field = t.closest(".field");
+      if (field) field.classList.add("dirty");
+    }
+  }
+
+  _setEdit(sid, name, value) {
+    const orig = this._settings[sid] ? this._settings[sid].values[name] : undefined;
+    this._edits[sid] = this._edits[sid] || {};
+    const same =
+      JSON.stringify(orig ?? null) === JSON.stringify(value ?? null) ||
+      (orig === undefined && value === "");
+    const f = this._settings[sid] && this._settings[sid].fields.find((x) => x.name === name);
+    if (f && f.secret ? value === "" : same) delete this._edits[sid][name];
+    else this._edits[sid][name] = value;
+    if (!Object.keys(this._edits[sid]).length) delete this._edits[sid];
+    if (sid === "system_fallback" && name === "panel_theme") {
+      this._applyTheme(value, true);
+    }
+    this._renderSaveBar();
+    this._renderNav();
+  }
+
+  async _onClick(e) {
+    const t = e.target.closest("[data-act],[data-tab],[data-coresub],[data-memsub]");
+    if (this._modelOpen && !e.target.closest(".combo")) {
+      this._modelOpen = false;
+      this._renderMain();
+    }
+    if (!t) return;
+
+    if (t.dataset.tab) {
+      this._tab = t.dataset.tab;
+      if (this._tab === "memory" && this._memSub !== "plugin") {
+        this._coreMemData = null;
+        this._coreMemError = null;
+      }
+      try {
+        localStorage.setItem("ai_studio_panel_tab", this._tab);
+      } catch (_e) {
+        /* ignore */
+      }
+      this._renderNav();
+      this._renderMain();
+      this._loadTabData();
+      if (this._tab === "studio") this._tick();
+      return;
+    }
+
+    if (t.dataset.coresub) {
+      this._coreSub = t.dataset.coresub;
+      this._renderMain();
+      await this._loadCoreDetails();
+      return;
+    }
+
+    if (t.dataset.memsub) {
+      this._memSub = t.dataset.memsub;
+      this._coreMemData = null;
+      this._coreMemError = null;
+      this._renderMain();
+      await this._loadTabData();
+      return;
+    }
+
+    const act = t.dataset.act;
+    if (act === "confirm-yes") return this._closeConfirm(true);
+    if (act === "confirm-no") return this._closeConfirm(false);
+    if (act === "rename-save") return await this._submitRenameModal();
+    if (act === "rename-cancel") return this._closeRenameModal();
+    if (act === "ag-settings") return await this._openAgentSettingsModal();
+    if (act === "ag-settings-save") return await this._submitAgentSettingsModal();
+    if (act === "ag-settings-cancel") return this._closeAgentSettingsModal();
+
+    if (act === "toggle-agent") {
+      if (this._agentMode) this._closeAgentMode();
+      else await this._openAgentMode();
+      return;
+    }
+
+    if (act === "toggle-theme") {
+      const next = this._theme === "home_assistant" ? "ai_studio" : "home_assistant";
+      this._applyTheme(next, true);
+      this._toast(
+        next === "home_assistant"
+          ? this._t("Design: Home Assistant", "Theme: Home Assistant")
+          : this._t("Design: AI Studio Glas", "Theme: AI Studio Glass")
+      );
+      return;
+    }
+
+    // ── Agent / Chat Actions ─────────────────────────────────────────────
+    if (act === "ag-new") {
+      await this._newAgentChat();
+      return;
+    } else if (act === "ag-select") {
+      await this._selectAgentChat(t.dataset.id);
+      return;
+    } else if (act === "ag-rename") {
+      e.stopPropagation();
+      this._openRenameModal(t.dataset.id);
+      return;
+    } else if (act === "ag-del") {
+      e.stopPropagation();
+      await this._deleteAgentChat(t.dataset.id);
+      return;
+    } else if (act === "ag-side") {
+      this._agentSideOpen = !this._agentSideOpen;
+      this._renderMain();
+      return;
+    } else if (act === "ag-img-pick") {
+      this.shadowRoot.getElementById("ag-file")?.click();
+      return;
+    } else if (act === "ag-img-rm") {
+      this._agentPendingImgs.splice(+t.dataset.i, 1);
+      this._renderPendingAttachmentsOnly();
+      return;
+    } else if (act === "ag-file-rm") {
+      this._agentPendingFiles.splice(+t.dataset.i, 1);
+      this._renderPendingAttachmentsOnly();
+      return;
+    } else if (act === "ag-send") {
+      await this._sendAgentMessage();
+      return;
+    } else if (act === "ag-stop") {
+      this._stopAgentStream();
+      this._toast(this._t("Generierung gestoppt.", "Generation stopped."));
+      this._renderMain();
+      return;
+    } else if (act === "copy-code") {
+      const code = this._codeBlocks[+t.dataset.idx];
+      if (code !== undefined) {
+        const ok = await this._copyText(code);
+        this._toast(ok ? this._t("Code kopiert!", "Code copied!") : this._t("Kopieren fehlgeschlagen.", "Copy failed."), !ok);
+      }
+      return;
+    }
+
+    if (act === "menu") {
+      this.dispatchEvent(new Event("hass-toggle-menu", { bubbles: true, composed: true }));
+    } else if (act === "recheck") {
+      await Promise.all([
+        this._ws("ai_plugin/status", { refresh: true })
+          .then((r) => (this._status = r))
+          .catch((err) => (this._status = { error: err.message || String(err) })),
+        this._loadCoreStatus(),
+      ]);
+      this._renderMain();
+      this._renderHeaderStatus();
+    } else if (act === "reload") {
+      const ok = await this._confirm(
+        this._t("AI Plugin neu laden?", "Reload AI Plugin?"),
+        this._t("Laufende Sprachgespräche werden dabei kurz unterbrochen.", "A conversation in progress will be interrupted."),
+        this._t("Neu laden", "Reload")
+      );
+      if (!ok) return;
+      try {
+        await this._ws("ai_plugin/reload");
+        this._toast(this._t("AI Plugin neu geladen.", "AI Plugin reloaded."));
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+      setTimeout(() => this._loadAll(), 1600);
+    } else if (act === "discard") {
+      this._applyTheme(this._settings?.system_fallback?.values?.panel_theme || "ai_studio", true);
+      this._edits = {};
+      this._errors = {};
+      if (this._mcp) this._mcpEdit = JSON.parse(JSON.stringify(this._mcp.servers));
+      this._mcpErrors = null;
+      this._render();
+    } else if (act === "saveall") {
+      await this._saveAll();
+    } else if (act === "clearsecret") {
+      this._edits[t.dataset.s] = this._edits[t.dataset.s] || {};
+      this._edits[t.dataset.s][t.dataset.f] = "";
+      this._renderMain();
+      this._renderNav();
+    } else if (act === "devtoggle") {
+      e.preventDefault();
+      const cur = this._value(t.dataset.s, t.dataset.f);
+      const set = new Set(Array.isArray(cur) ? cur : []);
+      if (set.has(t.dataset.id)) set.delete(t.dataset.id);
+      else set.add(t.dataset.id);
+      this._setEdit(t.dataset.s, t.dataset.f, [...set]);
+      this._renderMain();
+    } else if (act === "scan") {
+      this._models = null;
+      this._modelOpen = true;
+      this._renderMain();
+      await this._scanModels();
+    } else if (act === "modellist") {
+      this._modelOpen = !this._modelOpen;
+      this._renderMain();
+      if (this._modelOpen && !this._models) await this._scanModels();
+    } else if (act === "pickmodel") {
+      this._setEdit("provider", "model", t.dataset.m);
+      this._modelOpen = false;
+      this._renderMain();
+    }
+
+    // ── AI Core Actions ──────────────────────────────────────────────────
+    else if (act === "core-test") {
+      const url = this._value("ai_core", "ai_core_url") || "";
+      const api_prefix = this._value("ai_core", "ai_core_api_prefix") || "/api/admin/v1";
+      const api_key = this._edits.ai_core?.ai_core_api_key;
+      this._toast(this._t("Teste AI Core Verbindung…", "Testing AI Core connection…"));
+      try {
+        const r = await this._ws("ai_plugin/core/test", {
+          url,
+          api_prefix,
+          ...(api_key ? { api_key } : {}),
+        });
+        this._coreTestResult = r.ok
+          ? { ok: true, msg: `${this._t("Verbunden", "Connected")}: ${r.manifest?.display_name || r.manifest?.service || "AI Core"} v${r.manifest?.version || "?"}` }
+          : { ok: false, msg: r.error || this._t("Fehlgeschlagen", "Failed") };
+      } catch (err) {
+        this._coreTestResult = { ok: false, msg: err.message || String(err) };
+      }
+      this._renderMain();
+    } else if (act === "core-wol") {
+      try {
+        const r = await this._ws("ai_plugin/core/wol");
+        this._toast(this._t(`Wake-on-LAN Paket an ${r.mac} gesendet!`, `Wake-on-LAN packet sent to ${r.mac}!`));
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+    } else if (act === "core-load") {
+      this._toast(this._t("Lade Modell in den VRAM…", "Loading model into VRAM…"));
+      try {
+        const r = await this._ws("ai_plugin/core/ollama/load");
+        this._toast(this._t(`Modell ${r.model} im VRAM geladen!`, `Model ${r.model} loaded into VRAM!`));
+        await this._loadCoreStatus();
+        this._renderMain();
+        this._renderHeaderStatus();
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+    } else if (act === "core-unload") {
+      try {
+        const r = await this._ws("ai_plugin/core/ollama/unload");
+        this._toast(this._t(`Modell ${r.model} aus dem VRAM entladen.`, `Model ${r.model} unloaded from VRAM.`));
+        await this._loadCoreStatus();
+        this._renderMain();
+        this._renderHeaderStatus();
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+    } else if (act === "core-action") {
+      const action = t.dataset.action;
+      if (action === "archive-now") this._toast(this._t("Starte Tagebuch-Archivar…", "Starting diary archiver…"));
+      try {
+        const r = await this._ws("ai_plugin/core/action", { action });
+        if (action === "archive-now") {
+          this._toast(
+            r.status === "nothing_to_archive"
+              ? this._t("Alles aktuell — keine offenen Buffer-Nachrichten.", "Up to date — no pending buffer messages.")
+              : this._t(`Archiviert: ${r.processed || 0} Nachrichten (${r.facts_saved || 0} Fakten).`, `Archived: ${r.processed || 0} messages (${r.facts_saved || 0} facts).`)
+          );
+        } else if (action === "push-ha") {
+          this._toast(
+            r.ok
+              ? this._t("HA-Sensoren synchronisiert.", "HA sensors synced.")
+              : `${this._t("HA-Sync Hinweis", "HA sync warning")}: ${r.error || this._t("Token prüfen", "check token")}`,
+            !r.ok
+          );
+        } else {
+          this._toast(this._t("Aktion ausgeführt.", "Action completed."));
+        }
+        await this._loadCoreStatus();
+        this._renderMain();
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+    } else if (act === "core-sleep") {
+      const mode = this._coreStatus?.data?.security?.sleep_mode || "shutdown";
+      const ok = await this._confirm(
+        this._t("AI Core schlafen legen?", "Put AI Core to sleep?"),
+        this._t(
+          `Offene Nachrichten werden erst archiviert, danach führt der Server "${mode}" aus.`,
+          `Pending messages will be archived first, then the host executes "${mode}".`
+        ),
+        this._t("Schlafen legen", "Sleep now"),
+        true
+      );
+      if (!ok) return;
+      try {
+        await this._ws("ai_plugin/core/action", { action: "sleep" });
+        this._toast(this._t(`Sleep (${mode}) ausgelöst.`, `Sleep (${mode}) triggered.`));
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+    } else if (act === "core-cfg-save") {
+      const g = (id) => this.shadowRoot.getElementById(`cc-${id}`);
+      const patch = {
+        ollama_url: g("ollama_url").value.trim(),
+        model_name: g("model_name").value.trim(),
+        warmup_on_start: g("warmup_on_start").checked,
+        qwen_tts_enabled: g("qwen_tts_enabled").checked,
+        qwen_real_url: g("qwen_real_url").value.trim(),
+        ha_enabled: g("ha_enabled").checked,
+        ha_url: g("ha_url").value.trim(),
+        half_life_days: parseFloat(g("half_life_days").value),
+        top_diary_hits: parseInt(g("top_diary_hits").value, 10),
+        vector_weight: parseFloat(g("vector_weight").value),
+        bm25_weight: parseFloat(g("bm25_weight").value),
+        vector_pool_size: parseInt(g("vector_pool_size").value, 10),
+        recent_history_limit: parseInt(g("recent_history_limit").value, 10),
+        graph_max_per_word: parseInt(g("graph_max_per_word").value, 10),
+        graph_max_total: parseInt(g("graph_max_total").value, 10),
+        ha_buffer_limit: parseInt(g("ha_buffer_limit").value, 10),
+        archive_retention_limit: parseInt(g("archive_retention_limit").value, 10),
+        idle_archive_seconds: parseInt(g("idle_archive_seconds").value, 10),
+        idle_check_interval: parseInt(g("idle_check_interval").value, 10),
+        archiver_timeout_seconds: parseInt(g("archiver_timeout_seconds").value, 10),
+        sleep_mode: g("sleep_mode").value,
+        primary_speaker: g("primary_speaker").value.trim(),
+        guest_speaker: g("guest_speaker").value.trim(),
+        ephemeral_prefixes: parseList(g("ephemeral_prefixes").value),
+        server_host: g("server_host").value.trim(),
+        server_port: parseInt(g("server_port").value, 10),
+        chroma_path: g("chroma_path").value.trim(),
+        chroma_collection: g("chroma_collection").value.trim(),
+        kuzu_path: g("kuzu_path").value.trim(),
+        db_name: g("db_name").value.trim(),
+      };
+      if (g("unlock-embed")?.checked) {
+        patch.embed_model = g("embed_model").value.trim();
+      }
+      try {
+        const r = await this._ws("ai_plugin/core/config/save", { patch });
+        this._coreConfig = r.config;
+        this._coreRestartFields = r.restart_required || [];
+        this._toast(
+          this._coreRestartFields.length
+            ? this._t("Gespeichert (Neustart für Pfad/Port erforderlich).", "Saved (restart required for path/port changes).")
+            : this._t("AI Core Konfiguration live übernommen!", "AI Core configuration applied live!")
+        );
+        this._renderMain();
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+    } else if (act === "insert-ph") {
+      const ta = this.shadowRoot.getElementById("cc-archiver_prompt");
+      if (!ta) return;
+      const ph = t.dataset.ph;
+      const start = ta.selectionStart ?? ta.value.length;
+      const end = ta.selectionEnd ?? ta.value.length;
+      ta.value = ta.value.slice(0, start) + ph + ta.value.slice(end);
+      ta.focus();
+      ta.selectionStart = ta.selectionEnd = start + ph.length;
+      const chips = this.shadowRoot.getElementById("cc-prompt-chips");
+      if (chips) chips.innerHTML = this._promptChipsHtml(ta.value);
+    } else if (act === "core-prompt-save") {
+      const ta = this.shadowRoot.getElementById("cc-archiver_prompt");
+      try {
+        const r = await this._ws("ai_plugin/core/config/save", {
+          patch: { archiver_prompt: ta ? ta.value : "" },
+        });
+        this._coreConfig = r.config;
+        this._toast(this._t("Archivar-Prompt gespeichert!", "Archiver prompt saved!"));
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+    } else if (act === "core-prompt-reset") {
+      const ok = await this._confirm(
+        this._t("Archivar-Prompt zurücksetzen?", "Reset archiver prompt?"),
+        this._t("Der aktuelle Prompt wird durch die Standard-Vorlage ersetzt.", "The current prompt will be replaced with the default template."),
+        this._t("Zurücksetzen", "Reset"),
+        true
+      );
+      if (!ok) return;
+      try {
+        const r = await this._ws("ai_plugin/core/prompt/reset");
+        if (this._coreConfig) this._coreConfig.archiver_prompt = r.archiver_prompt;
+        this._toast(this._t("Archivar-Prompt zurückgesetzt.", "Archiver prompt reset."));
+        this._renderMain();
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+    } else if (act === "core-sec-save") {
+      const g = (id) => this.shadowRoot.getElementById(`cs-${id}`);
+      const patch = {
+        protect_sleep: g("protect_sleep").checked,
+        protect_wake: g("protect_wake").checked,
+        protect_chat: g("protect_chat").checked,
+        protect_tts: g("protect_tts").checked,
+        protect_models: g("protect_models").checked,
+        ip_whitelist_enabled: g("ip_whitelist_enabled").checked,
+        ip_whitelist: parseList(g("ip_whitelist").value),
+        trusted_proxies: parseList(g("trusted_proxies").value),
+        allowed_origins: parseList(g("allowed_origins").value),
+      };
+      try {
+        const r = await this._ws("ai_plugin/core/config/save", { patch });
+        this._coreConfig = r.config;
+        this._toast(this._t("Sicherheitseinstellungen auf AI Core aktualisiert!", "AI Core security settings updated!"));
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+    } else if (act === "core-secret-set") {
+      const key = t.dataset.key;
+      const inp = this.shadowRoot.getElementById(key === "HA_TOKEN" ? "cs-ha-token" : "cs-admin-key");
+      const val = (inp?.value || "").trim();
+      if (key === "ADMIN_API_KEY" && val.length < 16) {
+        this._toast(this._t("ADMIN_API_KEY muss mindestens 16 Zeichen lang sein.", "ADMIN_API_KEY must be at least 16 characters."), true);
+        return;
+      }
+      try {
+        const r = await this._ws("ai_plugin/core/secrets/set", { key, value: val });
+        this._coreSecrets = r.secrets || this._coreSecrets;
+        if (inp) inp.value = "";
+        this._toast(
+          r.ha_synced
+            ? this._t(`${key} aktualisiert & automatisch in HA synchronisiert!`, `${key} updated & auto-synced to HA!`)
+            : this._t(`${key} gespeichert!`, `${key} saved!`)
+        );
+        this._renderMain();
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+    } else if (act === "core-secret-rotate") {
+      const ok = await this._confirm(
+        this._t("ADMIN_API_KEY rotieren?", "Rotate ADMIN_API_KEY?"),
+        this._t(
+          "Erzeugt einen neuen Key auf AI Core und übernimmt ihn automatisch in Home Assistant. Andere direkte Clients müssen den neuen Key eintragen.",
+          "Generates a new key on AI Core and automatically syncs it to Home Assistant. Other direct clients will need the new key."
+        ),
+        this._t("Jetzt rotieren", "Rotate now"),
+        true
+      );
+      if (!ok) return;
+      try {
+        const r = await this._ws("ai_plugin/core/secrets/rotate");
+        this._coreSecrets = r.secrets || this._coreSecrets;
+        this._rotatedKey = r.new_api_key || null;
+        this._toast(this._t("Neuer ADMIN_API_KEY generiert & in HA gespeichert!", "New ADMIN_API_KEY generated & saved to HA!"));
+        this._renderMain();
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+    } else if (act === "core-manifest") {
+      try {
+        this._coreManifest = await this._ws("ai_plugin/core/manifest");
+        this._renderMain();
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+    } else if (act === "core-logs-refresh") {
+      await this._loadCoreDetails();
+    } else if (act === "core-models-refresh") {
+      try {
+        const r = await this._ws("ai_plugin/core/ollama/models");
+        this._coreModels = r.installed || [];
+        this._toast(
+          r.reachable === false
+            ? this._t("Ollama aktuell nicht erreichbar — Fallback aktiv.", "Ollama unreachable — fallback active.")
+            : this._t(`${this._coreModels.length} Modelle aus Ollama geladen.`, `Loaded ${this._coreModels.length} models from Ollama.`),
+          r.reachable === false
+        );
+        this._renderMain();
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+    }
+
+    // ── AI Core Memory CRUD ──────────────────────────────────────────────
+    else if (act === "cm-refresh") {
+      this._coreMemData = null;
+      this._coreMemError = null;
+      this._renderCoreMemListOnly();
+      await this._loadCoreMemory(true);
+    } else if (act === "cm-buf-tog") {
+      try {
+        await this._ws("ai_plugin/core/memory/buffer/toggle", { msg_id: +t.dataset.id });
+        await this._loadCoreMemory(true);
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+    } else if (act === "cm-buf-del") {
+      const ok = await this._confirm(
+        this._t("Nachricht löschen?", "Delete message?"),
+        this._t(`Buffer-Eintrag #${t.dataset.id} dauerhaft aus SQLite entfernen?`, `Permanently delete buffer entry #${t.dataset.id} from SQLite?`),
+        this._t("Löschen", "Delete"),
+        true
+      );
+      if (!ok) return;
+      try {
+        await this._ws("ai_plugin/core/memory/buffer/delete", { msg_id: +t.dataset.id });
+        this._toast(this._t("Nachricht gelöscht.", "Message deleted."));
+        await this._loadCoreMemory(true);
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+    } else if (act === "cm-diary-del") {
+      const ok = await this._confirm(
+        this._t("Tagebucheintrag löschen?", "Delete diary entry?"),
+        this._t("Eintrag dauerhaft aus ChromaDB entfernen?", "Permanently remove this entry from ChromaDB?"),
+        this._t("Löschen", "Delete"),
+        true
+      );
+      if (!ok) return;
+      try {
+        await this._ws("ai_plugin/core/memory/diary/delete", { doc_id: t.dataset.id });
+        this._toast(this._t("Tagebucheintrag gelöscht.", "Diary entry deleted."));
+        await this._loadCoreMemory(true);
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+    } else if (act === "cm-g-add") {
+      const subject = (this.shadowRoot.getElementById("cm-g-subj")?.value || "").trim();
+      const relationship = (this.shadowRoot.getElementById("cm-g-rel")?.value || "").trim();
+      const object = (this.shadowRoot.getElementById("cm-g-obj")?.value || "").trim();
+      if (!subject || !relationship || !object) {
+        this._toast(this._t("Bitte Subjekt, Beziehung und Objekt ausfüllen.", "Please fill in subject, relationship, and object."), true);
+        return;
+      }
+      try {
+        await this._ws("ai_plugin/core/memory/graph/add", { subject, relationship, object });
+        this.shadowRoot.getElementById("cm-g-subj").value = "";
+        this.shadowRoot.getElementById("cm-g-rel").value = "";
+        this.shadowRoot.getElementById("cm-g-obj").value = "";
+        this._toast(this._t("Graph-Fakt gespeichert.", "Graph fact saved."));
+        await this._loadCoreMemory(true);
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+    } else if (act === "cm-g-del") {
+      const { subj, rel, obj } = t.dataset;
+      const ok = await this._confirm(
+        this._t("Graph-Fakt löschen?", "Delete graph fact?"),
+        this._t(`"${subj} —[${rel}]→ ${obj}" wirklich entfernen?`, `Remove "${subj} —[${rel}]→ ${obj}"?`),
+        this._t("Löschen", "Delete"),
+        true
+      );
+      if (!ok) return;
+      try {
+        await this._ws("ai_plugin/core/memory/graph/delete", { subject: subj, relationship: rel, object: obj });
+        this._toast(this._t("Graph-Fakt gelöscht.", "Graph fact deleted."));
+        await this._loadCoreMemory(true);
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+    }
+
+    // ── Voice, Plugin Memory & MCP Actions ───────────────────────────────
+    else if (act === "enroll") {
+      this._enrollFor = t.dataset.p;
+      this._renderMain();
+    } else if (act === "enrollcancel") {
+      this._enrollFor = null;
+      this._renderMain();
+    } else if (act === "enrollgo") {
+      const sat = this.shadowRoot.querySelector('[data-act="enrollsat"]');
+      try {
+        const r = await this._ws("ai_plugin/voice/enroll", { person: t.dataset.p, satellite: sat.value });
+        this._toast(
+          r.mode === "started"
+            ? this._t(`${r.satellite} fragt jetzt — antworte normal.`, `${r.satellite} is asking now — answer in your normal voice.`)
+            : this._t(`Sage das Wake-Word an ${r.satellite}.`, `Say the wake word at ${r.satellite} to start.`)
+        );
+        this._enrollFor = null;
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
+      this._loadTabData();
+    } else if (act === "voicedel") {
+      const ok = await this._confirm(
+        this._t("Stimme löschen?", "Delete voice?"),
+        this._t(`Gespeicherte Stimm-Fingerabdrücke von ${t.dataset.n} löschen?`, `Delete stored voiceprints of ${t.dataset.n}?`),
+        this._t("Löschen", "Delete"),
+        true
+      );
+      if (!ok) return;
+      await this._ws("ai_plugin/voice/delete", { person: t.dataset.p });
+      this._toast(this._t("Stimme gelöscht.", "Voice deleted."));
+      this._loadTabData();
+    } else if (act === "forget") {
+      const ok = await this._confirm(
+        this._t("Fakt vergessen?", "Forget fact?"),
+        this._t(`"${t.dataset.fact}" aus dem Plugin-Gedächtnis löschen?`, `Forget "${t.dataset.fact}"?`),
+        this._t("Vergessen", "Forget"),
+        true
+      );
+      if (!ok) return;
+      const r = await this._ws("ai_plugin/memory/forget", { key: t.dataset.key, index: +t.dataset.i, fact: t.dataset.fact });
+      this._toast(
+        r.deleted
+          ? this._t("Gelöscht.", "Forgotten.")
+          : this._t("Wurde zwischenzeitlich geändert — neu geladen.", "Changed meanwhile — reloaded."),
+        !r.deleted
+      );
+      this._loadTabData();
+    } else if (act === "factedit") {
+      this._factEdit = { key: t.dataset.key, i: +t.dataset.i };
+      this._renderMain();
+      this.shadowRoot.getElementById("factedit")?.focus();
+    } else if (act === "factcancel") {
+      this._factEdit = null;
+      this._renderMain();
+    } else if (act === "factsave") {
+      const ta = this.shadowRoot.getElementById("factedit");
+      const r = await this._ws("ai_plugin/memory/edit", { key: t.dataset.key, index: +t.dataset.i, fact: t.dataset.fact, new: ta ? ta.value : "" });
+      this._toast(
+        r.saved
+          ? this._t("Gespeichert.", "Saved.")
+          : this._t("Nicht gespeichert (leer, doppelt oder geändert).", "Not saved (empty, duplicate, or changed)."),
+        !r.saved
+      );
+      if (r.saved) this._factEdit = null;
+      this._loadTabData();
+    } else if (act === "factadd") {
+      const owner = this.shadowRoot.getElementById("factowner");
+      const input = this.shadowRoot.getElementById("factnew");
+      if (!input || !input.value.trim()) return;
+      const r = await this._ws("ai_plugin/memory/edit", { key: owner.value, new: input.value });
+      this._toast(
+        r.saved
+          ? this._t("Hinzugefügt.", "Added.")
+          : this._t("Nicht hinzugefügt (leer oder schon vorhanden).", "Not added (empty or already saved)."),
+        !r.saved
+      );
+      this._loadTabData();
+    } else if (act === "diaryedit") {
+      this._diaryEdit = t.dataset.id;
+      this._renderMain();
+      this.shadowRoot.getElementById("diaryedit")?.focus();
+    } else if (act === "diarycancel") {
+      this._diaryEdit = null;
+      this._renderMain();
+    } else if (act === "diarysave") {
+      const ta = this.shadowRoot.getElementById("diaryedit");
+      const r = await this._ws("ai_plugin/diary/edit", { note: t.dataset.id, text: ta ? ta.value : "", expected: t.dataset.text });
+      this._toast(r.saved ? this._t("Gespeichert.", "Saved.") : this._t("Nicht gespeichert.", "Not saved."), !r.saved);
+      if (r.saved) this._diaryEdit = null;
+      this._loadTabData();
+    } else if (act === "diarydel") {
+      const ok = await this._confirm(
+        this._t("Tagebuchnotiz löschen?", "Delete diary note?"),
+        this._t("Diese Plugin-Tagebuchnotiz entfernen?", "Remove this plugin diary note?"),
+        this._t("Löschen", "Delete"),
+        true
+      );
+      if (!ok) return;
+      await this._ws("ai_plugin/diary/delete", { note: t.dataset.id });
+      this._loadTabData();
+    } else if (act === "jobdel") {
+      const ok = await this._confirm(
+        this._t("Eintrag abbrechen?", "Cancel scheduled item?"),
+        this._t("Diesen geplanten Alarm/Timer abbrechen?", "Cancel this scheduled alarm or reminder?"),
+        this._t("Abbrechen", "Cancel"),
+        true
+      );
+      if (!ok) return;
+      await this._ws("ai_plugin/schedule/cancel", { job: t.dataset.id });
+      this._loadTabData();
+    } else if (act === "mcprm") {
+      this._mcpEdit.splice(+t.dataset.pos, 1);
+      this._mcpEdit._dirty = true;
+      this._renderMain();
+      this._renderNav();
+    } else if (act === "mcpadd") {
+      this._mcpEdit.push(
+        t.dataset.t === "stdio"
+          ? { index: null, transport: "stdio", command: "", args: [], env: [], _dirty: true }
+          : { index: null, transport: "http", url: "", token_set: false, _dirty: true }
+      );
+      this._renderMain();
+      this._renderNav();
+    } else if (act === "presetadd") {
+      const val = this.shadowRoot.getElementById("presetval");
+      await this._addPreset(this._presetPick, val ? val.value : "");
+    } else if (act === "envadd") {
+      const s = this._mcpEdit[+t.dataset.pos];
+      s.env = s.env || [];
+      s.env.push({ name: "", value: "", is_set: false });
+      s._dirty = true;
+      this._renderMain();
+    } else if (act === "envrm") {
+      const s = this._mcpEdit[+t.dataset.pos];
+      s.env.splice(+t.dataset.j, 1);
+      s._dirty = true;
+      this._renderMain();
+      this._renderNav();
+    }
+  }
+
+  async _addPreset(key, value) {
+    try {
+      const server = await this._ws("ai_plugin/mcp/preset", value ? { key, value } : { key });
+      server._dirty = true;
+      this._mcpEdit.push(server);
+      this._presetPick = null;
+    } catch (err) {
+      this._toast(err.message || String(err), true);
+    }
+    this._renderMain();
+    this._renderNav();
+  }
+
+  _mcpDirty() {
+    if (!this._mcpEdit || !this._mcp) return false;
+    if (this._mcpEdit._dirty || this._mcpEdit.length !== this._mcp.servers.length) return true;
+    return this._mcpEdit.some((s) => s._dirty);
+  }
+
+  async _scanModels() {
+    const base = this._value("provider", "base_url");
+    const key = this._edits.provider && this._edits.provider.api_key;
+    try {
+      const r = await this._ws("ai_plugin/models", key ? { base_url: base, api_key: key } : { base_url: base });
+      this._models = r.models;
+      this._modelsError = r.error || (r.models.length ? null : this._t("Server listet keine Modelle.", "The server lists no models."));
+    } catch (err) {
+      this._modelsError = err.message || String(err);
+    }
+    this._renderMain();
+  }
+
+  async _saveAll() {
+    this._busy = true;
+    this._renderSaveBar();
+    let ok = true;
+    const order = [
+      "provider",
+      "llm_settings",
+      "vision_audio",
+      "system_fallback",
+      "web_search",
+      "memory",
+      "tools",
+      "admin_mcp",
+      "voice",
+      "ai_core",
+    ];
+    const sections = Object.keys(this._edits).sort((a, b) => order.indexOf(a) - order.indexOf(b));
+    for (const sid of sections) {
+      const values = { ...this._settings[sid].values, ...this._edits[sid] };
+      for (const f of this._settings[sid].fields) {
+        if (f.secret && !(f.name in this._edits[sid])) delete values[f.name];
+      }
+      try {
+        const r = await this._ws("ai_plugin/settings/save", {
+          section: sid,
+          values,
+          language: this._hass.language,
+        });
+        if (r.saved) {
+          delete this._edits[sid];
+          delete this._errors[sid];
+        } else {
+          ok = false;
+          this._errors[sid] = r.errors;
+          const first = Object.entries(r.errors)[0];
+          this._toast(
+            `${this._settings[sid].title || sid}: ${first ? `${this._fieldLabel(sid, first[0])} — ${first[1]}` : this._t("nicht gespeichert", "not saved")}`,
+            true
+          );
+        }
+      } catch (err) {
+        ok = false;
+        this._toast(err.message || String(err), true);
+      }
+    }
+
+    if (this._mcpDirty()) {
+      const servers = this._mcpEdit.map((s) => {
+        const out = { index: s.index, transport: s.transport };
+        if (s.transport === "stdio") {
+          out.command = s.command;
+          out.args = s.args || [];
+          out.env = (s.env || []).map((e) => {
+            const v = { name: e.name };
+            if (e.value) v.value = e.value;
+            if (e.from) v.from = e.from;
+            return v;
+          });
+        } else {
+          out.url = s.url;
+          if (s.token) out.token = s.token;
+        }
+        return out;
+      });
+      try {
+        const r = await this._ws("ai_plugin/mcp/save", { servers });
+        if (r.saved) {
+          this._mcpErrors = null;
+          this._mcpEdit = null;
+        } else {
+          ok = false;
+          this._mcpErrors = r.errors;
+          this._toast(this._t("MCP-Server nicht gespeichert.", "MCP servers not saved."), true);
+        }
+      } catch (err) {
+        ok = false;
+        this._toast(err.message || String(err), true);
+      }
+    }
+
+    this._busy = false;
+    if (ok) this._toast(this._t("Gespeichert — Integration wird neu geladen…", "Saved — reloading integration…"));
+    setTimeout(async () => {
+      await this._loadAll();
+    }, 1800);
+    this._render();
+  }
+
+  _toast(text, bad = false) {
+    const el = this.shadowRoot.getElementById("toast");
+    el.innerHTML = `<div class="toast ${bad ? "bad" : ""}">${esc(text)}</div>`;
+    clearTimeout(this._toastT);
+    this._toastT = setTimeout(() => (el.innerHTML = ""), bad ? 6000 : 3500);
   }
 }
+
+Object.assign(
+  AIStudioPanel.prototype,
+  formMethods,
+  tabMethods,
+  aicoreMethods,
+  agentMethods
+);
 
 if (!customElements.get("ai-studio-panel")) {
   customElements.define("ai-studio-panel", AIStudioPanel);

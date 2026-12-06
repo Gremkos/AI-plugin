@@ -1,5 +1,5 @@
 /*
- * AI Studio — Stylesheet Module (Glass UI & Native HA Theme)
+ * AI Studio — Stylesheet (Glass Design & Native Home Assistant Theme)
  */
 
 export const STYLE = `
