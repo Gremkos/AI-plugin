@@ -40,13 +40,18 @@ class _AIStudioStaticView(HomeAssistantView):
     async def get(self, request: web.Request, filename: str) -> web.StreamResponse:
         target = (self._base_dir / filename).resolve()
         if target.parent != self._base_dir or not target.is_file():
-            return web.Response(status=404)
+            return web.Response(status=404, text="Not found")
 
-        headers = {"Cache-Control": "no-cache"}
         if target.suffix in {".js", ".mjs"}:
-            headers["Content-Type"] = "application/javascript; charset=utf-8"
+            body = await request.app["hass"].async_add_executor_job(target.read_bytes)
+            return web.Response(
+                body=body,
+                content_type="application/javascript",
+                charset="utf-8",
+                headers={"Cache-Control": "no-cache"},
+            )
 
-        return web.FileResponse(target, headers=headers)
+        return web.FileResponse(target, headers={"Cache-Control": "no-cache"})
 
 
 def _state(hass: HomeAssistant) -> dict:
