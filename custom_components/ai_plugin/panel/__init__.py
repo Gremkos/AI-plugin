@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import mimetypes
 from pathlib import Path
 
 from homeassistant.config_entries import ConfigEntry
@@ -68,6 +69,7 @@ async def async_setup_panel(hass: HomeAssistant, entry: ConfigEntry) -> None:
         if not state["static"]:
             from homeassistant.components.http import StaticPathConfig  # noqa: PLC0415
 
+            mimetypes.add_type("application/javascript", ".js")
             await hass.http.async_register_static_paths(
                 [StaticPathConfig(STATIC_URL, str(_FRONTEND), False)]
             )
