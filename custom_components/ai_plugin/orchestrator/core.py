@@ -403,6 +403,8 @@ class Orchestrator(
             BrowseUrlTool() if opts.get(CONF_WEB_SEARCH_ENABLED, False) else None
         )
         self._pending_vision_attachments: list[dict[str, Any]] = []
+        self.last_tools: list[str] = []
+        self.last_safeguards: list[str] = []
 
         self._location: LocationProvider = LocationProvider(hass, entry)
         self._conv_locks: dict[str, asyncio.Lock] = {}
@@ -659,6 +661,8 @@ class Orchestrator(
         attachments: list[dict[str, Any]] | None = None,
     ) -> str:
         """Process a user message and return the assistant's reply."""
+        self.last_tools = []
+        self.last_safeguards = []
         voice_mode: bool = self._is_voice_device(device_id) or bool(
             self._entry.options.get(CONF_VOICE_MODE, False)
         )
@@ -1625,6 +1629,7 @@ class Orchestrator(
                 "other than lights or use admin/MCP tools. Refuse this request politely and clearly "
                 "in the speaker's language without assuming any relationship to the speaker.]"
             )
+        self.last_tools.append(name)
         if self._hass is not None:
             self._hass.data.setdefault(DOMAIN, {}).setdefault(
                 "_status_meta", {"area": None, "emotion": None, "last_tool": None}
