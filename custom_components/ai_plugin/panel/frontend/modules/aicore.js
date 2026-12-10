@@ -257,6 +257,7 @@ export const aicoreMethods = {
                 <option value="suspend" ${c.sleep_mode === "suspend" ? "selected" : ""}>suspend (${this._t("Standby Session 0", "Standby")})</option>
               </select>
             </div>
+            <div class="fg full"><label>${this._t("Assistenten-Name (Identität & HA-Sensoren)", "Assistant name (Identity & HA sensors)")}</label><input id="cc-assistant_name" value="${esc(c.assistant_name || "Alice")}"></div>
             <div class="fg"><label>${this._t("Hauptsprecher (Admin)", "Primary speaker (Admin)")}</label><input id="cc-primary_speaker" value="${esc(c.primary_speaker)}"></div>
             <div class="fg"><label>${this._t("Gast-Sprecher", "Guest speaker")}</label><input id="cc-guest_speaker" value="${esc(c.guest_speaker)}"></div>
             <div class="fg full"><label>${this._t("Flüchtige Präfixe (je Zeile / Komma)", "Ephemeral prefixes (per line / comma)")}</label><textarea id="cc-ephemeral_prefixes" style="min-height:54px;">${esc((c.ephemeral_prefixes || []).join("\n"))}</textarea></div>

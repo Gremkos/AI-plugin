@@ -1087,6 +1087,7 @@ class AIStudioPanel extends HTMLElement {
         idle_check_interval: parseInt(g("idle_check_interval").value, 10),
         archiver_timeout_seconds: parseInt(g("archiver_timeout_seconds").value, 10),
         sleep_mode: g("sleep_mode").value,
+        assistant_name: g("assistant_name").value.trim() || "Alice",
         primary_speaker: g("primary_speaker").value.trim(),
         guest_speaker: g("guest_speaker").value.trim(),
         ephemeral_prefixes: parseList(g("ephemeral_prefixes").value),

@@ -13,6 +13,7 @@ export const TABS = [
 ];
 
 export const PROMPT_PLACEHOLDERS = [
+  "{assistant_name}",
   "{heute}",
   "{speaker_rule}",
   "{existing_knowledge}",
