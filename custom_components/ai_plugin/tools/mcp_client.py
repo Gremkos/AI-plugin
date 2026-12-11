@@ -247,7 +247,7 @@ _CONNECT_TIMEOUT = 120.0
 # Ceiling for a single tool call. The orchestrator's response_timeout only
 # wraps the LLM HTTP call — without this, one hung MCP tool stalls the whole
 # voice turn indefinitely.
-_CALL_TIMEOUT = 15.0
+_CALL_TIMEOUT = 25.0
 
 
 class _State(Enum):
@@ -530,15 +530,18 @@ class _MCPServerConnection:
 
 
 def _is_ha_mcp_path(url: str) -> bool:
-    """A URL of Home Assistant's MCP server: /api/mcp, or /mcp_server/sse
-    from before Home Assistant 2025.2."""
+    """A URL of Home Assistant's MCP server: /api/mcp, /api/mcp/<toolset>,
+    or /mcp_server/sse from before Home Assistant 2025.2."""
     path = urlparse(url).path.rstrip("/")
-    return path.endswith("/api/mcp") or path.endswith("/mcp_server/sse")
+    return (
+        path == "/api/mcp"
+        or path.startswith("/api/mcp/")
+        or path.endswith("/mcp_server/sse")
+    )
 
 
 def is_own_ha_mcp(config: dict[str, Any], own_hosts: frozenset[str]) -> bool:
-    """True for this Home Assistant's own MCP server, which the built-in tools
-    replace. Another Home Assistant's server stays a server of its own."""
+    """True for this Home Assistant's own MCP server."""
     url = str(config.get("url") or "")
     if config.get("transport") == "stdio" or not _is_ha_mcp_path(url):
         return False
@@ -546,17 +549,7 @@ def is_own_ha_mcp(config: dict[str, Any], own_hosts: frozenset[str]) -> bool:
 
 
 class MCPToolRegistry:
-    """Manages all MCP server connections for a single config entry.
-
-    Created by async_setup_entry, torn down by async_unload_entry.
-    The Orchestrator calls get_tool_schemas() and call_tool() per request.
-
-    ``builtin`` is Home Assistant's own tool source (tools/ha_llm.py). It takes
-    the place of this Home Assistant's MCP server in the list, so the tools
-    keep their order; with no such server configured it comes first. If it
-    cannot read Home Assistant's tools at setup, the configured server is
-    used as before.
-    """
+    """Manages all MCP server connections for a single config entry."""
 
     def __init__(
         self,
@@ -567,15 +560,10 @@ class MCPToolRegistry:
         self._builtin = builtin
         self._replaced: list[dict[str, Any]] = []
         self._servers: list[Any] = []
+        if builtin is not None:
+            self._servers.append(builtin)
         for cfg in server_configs:
-            if builtin is not None and is_own_ha_mcp(cfg, own_hosts):
-                if not self._replaced:
-                    self._servers.append(builtin)
-                self._replaced.append(cfg)
-                continue
             self._servers.append(_MCPServerConnection(cfg))
-        if builtin is not None and not self._replaced:
-            self._servers.insert(0, builtin)
         # model-facing or real name → (server, real name) for routing
         self._tool_index: dict[str, tuple[Any, str]] = {}
 
@@ -663,6 +651,24 @@ class MCPToolRegistry:
             return 0
         raw = json.dumps(schemas)
         return ContextManager.estimate_tokens(raw)
+
+    def get_server_statuses(self) -> list[dict[str, Any]]:
+        """Return live connection states for all external MCP servers."""
+        statuses: list[dict[str, Any]] = []
+        for server in self._servers:
+            if server is self._builtin:
+                continue
+            statuses.append(
+                {
+                    "name": server._name,
+                    "url": server._config.get("url", ""),
+                    "transport": server._config.get("transport", "http"),
+                    "connected": server.connected,
+                    "state": server.state.value,
+                    "tools": len(server.tools),
+                }
+            )
+        return statuses
 
     async def call_tool(
         self,

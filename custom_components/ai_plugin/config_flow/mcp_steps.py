@@ -98,11 +98,6 @@ class MCPServerStepsMixin:
             return "stdio: " + " ".join(p for p in parts if p)
         url = s.get("url", "")
         token_hint = " (token set)" if s.get("token") else ""
-        from .. import _own_hosts  # noqa: PLC0415
-        from ..tools.mcp_client import is_own_ha_mcp  # noqa: PLC0415
-
-        if is_own_ha_mcp(s, _own_hosts(self.hass)):
-            token_hint += " (not used: Home Assistant's own tools are built in)"
         return f"http: {url}{token_hint}"
 
     def _mcp_servers_description(self) -> str:
