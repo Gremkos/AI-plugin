@@ -70,7 +70,15 @@ export const aicoreMethods = {
         <dd>${mem.diary_entries || 0} ${this._t("Tagebücher", "diary")} · ${mem.graph_facts || 0} ${this._t("Graph-Fakten", "graph facts")} · ${mem.buffer_total || 0} Buffer</dd>
         <dt>${this._t("Nachtwächter", "Archiver")}</dt><dd>${esc(countdownText)}</dd>
         <dt>${this._t("Letzte Inferenz", "Last inference")}</dt>
-        <dd>${inf.total_s != null ? `${inf.total_s}s (TTFT ${inf.ttft_s}s · ${esc(inf.speaker || "?")})` : this._t("noch keine", "none yet")}</dd>
+        <dd>${
+          inf.total_s != null
+            ? `${inf.total_s}s (TTFT ${inf.ttft_s}s · ${esc(inf.speaker || "?")}${
+                inf.tools_total > 0
+                  ? ` · ${inf.tools_active}/${inf.tools_total} Tools (-${inf.tool_tokens_saved || 0} Tok)`
+                  : ""
+              })`
+            : this._t("noch keine", "none yet")
+        }</dd>
         <dt>${this._t("TTS-Proxy", "TTS Proxy")}</dt>
         <dd>${qwen.enabled ? (qwen.reachable === false ? this._t("Aktiv (Port nicht erreichbar!)", "Active (port unreachable!)") : this._t("Aktiv", "Active")) : this._t("Deaktiviert", "Disabled")}</dd>
       </dl>
@@ -179,6 +187,16 @@ export const aicoreMethods = {
       })
       .join("");
 
+    const toolGroupsText = (c.tool_groups || [])
+      .map((g) => {
+        if (typeof g === "string") return g;
+        const prefix = g.enabled === false ? "!" : "";
+        const pats = (g.patterns || []).join(", ");
+        const kws = (g.keywords || []).length ? ` = ${g.keywords.join(", ")}` : "";
+        return `${prefix}${g.name || "group"}: ${pats}${kws}`;
+      })
+      .join("\n");
+
     return `
       ${this._coreRestartFields.length ? `<div class="notice amber">${this._t("Gespeichert! Diese Felder werden erst nach Neustart des AI Core aktiv:", "Saved! These fields require an AI Core restart:")} <b>${esc(this._coreRestartFields.join(", "))}</b></div>` : ""}
       <div class="cols" id="core-cfg-form">
@@ -263,6 +281,76 @@ export const aicoreMethods = {
             <div class="fg"><label>${this._t("Hauptsprecher (Admin)", "Primary speaker (Admin)")}</label><input id="cc-primary_speaker" value="${esc(c.primary_speaker)}"></div>
             <div class="fg"><label>${this._t("Gast-Sprecher", "Guest speaker")}</label><input id="cc-guest_speaker" value="${esc(c.guest_speaker)}"></div>
             <div class="fg full"><label>${this._t("Flüchtige Präfixe (je Zeile / Komma)", "Ephemeral prefixes (per line / comma)")}</label><textarea id="cc-ephemeral_prefixes" style="min-height:54px;">${esc((c.ephemeral_prefixes || []).join("\n"))}</textarea></div>
+          </div>
+        </div>
+
+        <div class="card wide">
+          <h2>${this._t("Dynamischer Tool-Router & Token-Komprimierung", "Dynamic Tool Router & Token Compression")}</h2>
+          <div class="form-grid">
+            <div class="fg full">
+              <div class="trow">
+                <div>
+                  <div class="tt">${this._t("Dynamischer Tool-Router aktiv", "Dynamic tool router enabled")}</div>
+                  <div class="td">${this._t("Filtert Werkzeuge passend zur Anfrage und spart massiv System-Tokens", "Filters tools per request and saves system prompt tokens")}</div>
+                </div>
+                <label class="switch"><input id="cc-tool_router_enabled" type="checkbox" ${c.tool_router_enabled !== false ? "checked" : ""}><i></i></label>
+              </div>
+            </div>
+
+            <div class="fg">
+              <label>${this._t("Routing-Strategie", "Routing strategy")}</label>
+              <select id="cc-tool_routing_mode">
+                <option value="hybrid" ${(c.tool_routing_mode || "hybrid") === "hybrid" ? "selected" : ""}>hybrid (${this._t("Regeln + Auto-Unlock", "Rules + auto-unlock")})</option>
+                <option value="keywords" ${c.tool_routing_mode === "keywords" ? "selected" : ""}>keywords (${this._t("Strikt nach Regeln", "Strict rules")})</option>
+                <option value="semantic" ${c.tool_routing_mode === "semantic" ? "selected" : ""}>semantic (Embedding Top-K)</option>
+              </select>
+            </div>
+            <div class="fg">
+              <label>${this._t("Stickiness nach Unlock (Turns)", "Post-unlock stickiness (turns)")}</label>
+              <input id="cc-tool_group_stickiness_turns" type="number" min="0" max="20" value="${esc(c.tool_group_stickiness_turns ?? 3)}">
+            </div>
+            <div class="fg">
+              <label>${this._t("Semantic Top-K Tools", "Semantic Top-K tools")}</label>
+              <input id="cc-tool_semantic_top_k" type="number" min="3" max="60" value="${esc(c.tool_semantic_top_k ?? 12)}">
+            </div>
+
+            <div class="fg full">
+              <label>${this._t("Immer aktive Tools / Wildcards (je Zeile oder Komma)", "Always-active tools / wildcards (per line or comma)")}</label>
+              <textarea id="cc-tool_always_active" class="mono" style="min-height:68px;">${esc((c.tool_always_active || []).join("\n"))}</textarea>
+            </div>
+
+            <div class="fg full">
+              <label>${this._t("On-Demand Tool-Gruppen (Format: name: pat1, pat2 = kw1, kw2 · !name deaktiviert)", "On-demand tool groups (format: name: pat1, pat2 = kw1, kw2 · !name disables)")}</label>
+              <textarea id="cc-tool_groups" class="mono" style="min-height:92px;">${esc(toolGroupsText)}</textarea>
+            </div>
+
+            <div class="fg full">
+              <div class="trow">
+                <div>
+                  <div class="tt">${this._t("Tool-Beschreibungen komprimieren", "Compress tool descriptions")}</div>
+                  <div class="td">${this._t("Kürzt lange Docstrings vor der Weiterleitung an Ollama", "Truncates verbose tool docstrings before forwarding to Ollama")}</div>
+                </div>
+                <label class="switch mag"><input id="cc-tool_compress_descriptions" type="checkbox" ${c.tool_compress_descriptions !== false ? "checked" : ""}><i></i></label>
+              </div>
+            </div>
+            <div class="fg">
+              <label>${this._t("Max. Zeichen Tool-Beschreibung", "Max tool description chars")}</label>
+              <input id="cc-tool_max_desc_chars" type="number" min="40" max="1000" value="${esc(c.tool_max_desc_chars ?? 160)}">
+            </div>
+            <div class="fg">
+              <label>${this._t("Max. Zeichen Parameter-Hilfe", "Max parameter description chars")}</label>
+              <input id="cc-tool_max_param_chars" type="number" min="20" max="500" value="${esc(c.tool_max_param_chars ?? 80)}">
+            </div>
+
+            <div class="fg full">
+              <div class="trow">
+                <div>
+                  <div class="tt">${this._t("Parameter-Hilfetexte ebenfalls kürzen", "Compress parameter descriptions")}</div>
+                  <div class="td">${this._t("Stutzt auch einzelne Parameter-Beschreibungen im JSON-Schema", "Also trims per-parameter descriptions in the JSON schema")}</div>
+                </div>
+                <label class="switch mag"><input id="cc-tool_compress_param_descriptions" type="checkbox" ${c.tool_compress_param_descriptions !== false ? "checked" : ""}><i></i></label>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -467,7 +555,9 @@ export const aicoreMethods = {
         const s = item.stats || {};
         const dur = item.response?.total_s != null ? ` · ${item.response.total_s}s` : "";
         const tag = item.is_system ? " [SYS]" : item.is_ephemeral ? " [TMP]" : "";
-        const label = `#${i + 1} · ${item.timestamp || "?"} · ${item.speaker || "?"}${tag} · ~${s.est_tokens_total || 0} Tok · ${s.tool_count || 0} Tools${dur}`;
+        const totalTools = s.tools_incoming_count ?? s.tool_count ?? 0;
+        const savedTxt = s.est_tokens_tools_saved > 0 ? ` (-${s.est_tokens_tools_saved} Tok)` : "";
+        const label = `#${i + 1} · ${item.timestamp || "?"} · ${item.speaker || "?"}${tag} · ~${s.est_tokens_total || 0} Tok · ${s.tool_count || 0}/${totalTools} Tools${savedTxt}${dur}`;
         return `<option value="${i}" ${i === idx ? "selected" : ""}>${esc(label)}</option>`;
       })
       .join("");
@@ -534,7 +624,8 @@ export const aicoreMethods = {
           <div class="tile"><b>~${st.est_tokens_base_sys || 0}</b><span>${this._t("Basis-Prompt", "Base System")}</span></div>
           <div class="tile m"><b>~${st.est_tokens_injection || 0}</b><span>${this._t("Memory-Injektion", "Memory Inject")}</span></div>
           <div class="tile"><b>~${st.est_tokens_messages || 0}</b><span>${this._t("Verlauf & Turn", "History & Turn")}</span></div>
-          <div class="tile a"><b>~${st.est_tokens_tools || 0}</b><span>Tools (${st.tool_count || 0})</span></div>
+          <div class="tile a"><b>~${st.est_tokens_tools || 0}</b><span>Tools (${st.tool_count || 0}/${st.tools_incoming_count ?? st.tool_count ?? 0})</span></div>
+          <div class="tile"><b>-${st.est_tokens_tools_saved || 0}</b><span>${this._t("Tool-Tokens gespart", "Tool Tokens Saved")}${st.est_tokens_tools_raw > 0 ? ` (${Math.round(((st.est_tokens_tools_saved || 0) / st.est_tokens_tools_raw) * 100)}%)` : ""}</span></div>
           <div class="tile"><b>${st.graph_hits || 0}G · ${st.diary_hits || 0}T · ${st.recent_msgs || 0}H</b><span>${this._t("Memory-Treffer", "Memory Hits")}</span></div>
         </div>
       </div>
@@ -594,8 +685,18 @@ export const aicoreMethods = {
       <div class="card">
         <details>
           <summary style="cursor:pointer; font-weight:700; color:var(--cyan); letter-spacing:0.06em; text-transform:uppercase; font-size:12.5px;">
-            5. ${this._t("Übergebene Werkzeuge (Tools)", "Passed Tools")} (${st.tool_count || 0})
+            5. ${this._t("Übergebene Werkzeuge (Tools)", "Passed Tools")} (${st.tool_count || 0}/${st.tools_incoming_count ?? st.tool_count ?? 0} · ~${st.est_tokens_tools || 0} Tok${st.est_tokens_tools_saved > 0 ? `, -${st.est_tokens_tools_saved} ${this._t("gespart", "saved")}` : ""})
           </summary>
+          ${
+            e.tool_routing
+              ? `<div class="chips" style="margin-top:10px;">
+                  <span class="chip">${this._t("Modus", "Mode")}: ${esc(e.tool_routing.mode || "?")}</span>
+                  ${(e.tool_routing.active_groups || []).length ? `<span class="chip g">${this._t("Aktiv", "Active")}: ${esc(e.tool_routing.active_groups.join(", "))}</span>` : ""}
+                  ${(e.tool_routing.unlocked_groups || []).length ? `<span class="chip v">Unlocked: ${esc(e.tool_routing.unlocked_groups.join(", "))}</span>` : ""}
+                  ${(e.tool_routing.locked_groups || []).length ? `<span class="chip a">${this._t("Gesperrt", "Locked")}: ${esc(e.tool_routing.locked_groups.join(", "))}</span>` : ""}
+                </div>`
+              : ""
+          }
           <div class="list scroll-list" style="margin-top:10px; max-height:380px;">
             ${toolsHtml || `<div class="empty">${this._t("Keine Tools übergeben", "No tools passed")}</div>`}
           </div>

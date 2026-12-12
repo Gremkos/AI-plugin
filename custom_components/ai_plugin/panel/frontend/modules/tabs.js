@@ -99,9 +99,9 @@ export const tabMethods = {
         <div class="tile a"><b>${sgTotal}</b><span>Safeguards</span></div>
         <div class="tile m"><b>${c.offline || 0}</b><span>${this._t("Assist Fallbacks", "Assist handoffs")}</span></div>
         <div class="tile"><b>${c.echo || 0}</b><span>${this._t("Echos gefiltert", "Echoes dropped")}</span></div>
-        <div class="tile"><b>${s.tools_builtin}+${s.mcp.tools}</b><span>Tools HA+MCP</span></div>
-        <div class="tile"><b>${s.mcp.connected}/${s.mcp.total}</b><span>${this._t("MCP Aktiv", "MCP linked")}</span></div>
-        <div class="tile m"><b>${s.voice.enabled ? s.voice.people : this._t("aus", "off")}</b><span>${this._t("Stimmen", "Voices")}</span></div>
+        <div class="tile"><b>${s.tools_builtin ?? 0}+${s.mcp?.tools ?? 0}</b><span>Tools HA+MCP</span></div>
+        <div class="tile"><b>${s.mcp?.connected ?? 0}/${s.mcp?.total ?? 0}</b><span>${this._t("MCP Aktiv", "MCP linked")}</span></div>
+        <div class="tile m"><b>${s.voice?.enabled ? (s.voice.people ?? 0) : this._t("aus", "off")}</b><span>${this._t("Stimmen", "Voices")}</span></div>
         <div class="tile"><b>${s.diary_notes}</b><span>${this._t("Plugin Tagebuch", "Plugin diary")}</span></div>
         <div class="tile"><b>${s.scheduled}</b><span>${this._t("Geplant", "Scheduled")}</span></div>
       </div>
@@ -239,17 +239,18 @@ export const tabMethods = {
 
   _viewMemory() {
     const coreOn = this._coreEnabled();
+    const sub = coreOn ? this._memSub : "plugin";
     const tabs = `
       <div class="subtabs">
         ${coreOn ? `
-          <button class="subtab ${this._memSub === "core_buffer" ? "on" : ""}" data-memsub="core_buffer">${this._t("AI Core · Kurzzeit-Buffer", "AI Core · Short-term Buffer")}</button>
-          <button class="subtab ${this._memSub === "core_diary" ? "on" : ""}" data-memsub="core_diary">${this._t("AI Core · Tagebuch (ChromaDB)", "AI Core · Diary (ChromaDB)")}</button>
-          <button class="subtab ${this._memSub === "core_graph" ? "on" : ""}" data-memsub="core_graph">${this._t("AI Core · Fakten-Graph (KùzuDB)", "AI Core · Knowledge Graph (KùzuDB)")}</button>
+          <button class="subtab ${sub === "core_buffer" ? "on" : ""}" data-memsub="core_buffer">${this._t("AI Core · Kurzzeit-Buffer", "AI Core · Short-term Buffer")}</button>
+          <button class="subtab ${sub === "core_diary" ? "on" : ""}" data-memsub="core_diary">${this._t("AI Core · Tagebuch (ChromaDB)", "AI Core · Diary (ChromaDB)")}</button>
+          <button class="subtab ${sub === "core_graph" ? "on" : ""}" data-memsub="core_graph">${this._t("AI Core · Fakten-Graph (KùzuDB)", "AI Core · Knowledge Graph (KùzuDB)")}</button>
         ` : ""}
-        <button class="subtab ${this._memSub === "plugin" ? "on" : ""}" data-memsub="plugin">${this._t("AI Plugin · Fakten, Tagebuch & Alarme", "AI Plugin · Facts, Diary & Alarms")}</button>
+        <button class="subtab ${sub === "plugin" ? "on" : ""}" data-memsub="plugin">${this._t("AI Plugin · Fakten, Tagebuch & Alarme", "AI Plugin · Facts, Diary & Alarms")}</button>
       </div>`;
 
-    if (this._memSub === "plugin") {
+    if (sub === "plugin") {
       return `${tabs}${this._viewPluginMemory()}`;
     }
 
