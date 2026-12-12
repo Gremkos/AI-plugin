@@ -1,8 +1,8 @@
 /*
- * AI Studio — AI Core Bridge Views (Quick Card, Config, Archiver Prompt, Security, Logs)
+ * AI Studio — AI Core Bridge Views (Quick Card, Config, Archiver Prompt, Security, Logs, Prompt Inspector)
  */
 
-import { esc, fmtBytes, fmtDur, PROMPT_PLACEHOLDERS } from "./utils.js";
+import { esc, fmtBytes, fmtDur, PROMPT_PLACEHOLDERS, copyText } from "./utils.js";
 
 export const aicoreMethods = {
   _renderCoreQuickCard() {
@@ -141,6 +141,7 @@ export const aicoreMethods = {
         <button class="subtab ${this._coreSub === "prompt" ? "on" : ""}" data-coresub="prompt">${this._t("Archivar-Prompt", "Archiver Prompt")}</button>
         <button class="subtab ${this._coreSub === "security" ? "on" : ""}" data-coresub="security">${this._t("Secrets & API-Schutz", "Secrets & Security")}</button>
         <button class="subtab ${this._coreSub === "logs" ? "on" : ""}" data-coresub="logs">${this._t("Live-Logs", "Live Logs")}</button>
+        <button class="subtab ${this._coreSub === "inspector" ? "on" : ""}" data-coresub="inspector">${this._t("Prompt-Inspektor", "Prompt Inspector")}</button>
       </div>`;
 
     let body = `<div class="loading">${this._t("Lade AI Core Daten…", "Loading AI Core data…")}</div>`;
@@ -148,6 +149,7 @@ export const aicoreMethods = {
     else if (this._coreSub === "prompt") body = this._viewAICorePrompt();
     else if (this._coreSub === "security") body = this._viewAICoreSecurity();
     else if (this._coreSub === "logs") body = this._viewAICoreLogs();
+    else if (this._coreSub === "inspector") body = this._viewAICoreInspector();
 
     return `<div class="cols">${connCard}</div>${subnav}${body}`;
   },
@@ -424,5 +426,205 @@ export const aicoreMethods = {
     if (!box) return;
     box.innerHTML = this._coreLogsHtml();
     box.scrollTop = box.scrollHeight;
+  },
+
+  _viewAICoreInspector() {
+    if (this._corePromptError) {
+      return `<div class="card">
+        <h2>Prompt-Inspektor</h2>
+        <div class="notice red">${esc(this._corePromptError)}</div>
+        <div class="small" style="margin-top:8px;">${this._t(
+          "Hinweis: Stelle sicher, dass auf AI Core die Endpunkte GET & DELETE /api/admin/v1/debug/prompts aktiv sind.",
+          "Note: Make sure GET & DELETE /api/admin/v1/debug/prompts are active on AI Core."
+        )}</div>
+        <div class="row" style="margin-top:12px;">
+          <button class="btn ghost sm" data-act="core-insp-refresh">${this._t("Erneut versuchen", "Retry")}</button>
+        </div>
+      </div>`;
+    }
+
+    const list = this._corePrompts || [];
+    if (!list.length) {
+      return `<div class="card">
+        <div class="row wrap" style="justify-content:space-between; margin-bottom:8px;">
+          <h2 style="margin:0; flex:1;">${this._t("Prompt-Inspektor (Ollama Payloads)", "Prompt Inspector (Ollama Payloads)")}</h2>
+          <button class="btn ghost sm" data-act="core-insp-refresh">${this._t("Aktualisieren", "Refresh")}</button>
+        </div>
+        <div class="empty">${this._t(
+          "Noch keine Anfrage mitgeschnitten. Schicke eine Nachricht über Assist, Agent oder Sonos und klicke auf Aktualisieren.",
+          "No request captured yet. Send a message via Assist, Agent, or Sonos and click Refresh."
+        )}</div>
+      </div>`;
+    }
+
+    const idx = Math.min(Math.max(0, this._corePromptIdx || 0), list.length - 1);
+    const e = list[idx];
+    const st = e.stats || {};
+    const resp = e.response || null;
+
+    const optionsHtml = list
+      .map((item, i) => {
+        const s = item.stats || {};
+        const dur = item.response?.total_s != null ? ` · ${item.response.total_s}s` : "";
+        const tag = item.is_system ? " [SYS]" : item.is_ephemeral ? " [TMP]" : "";
+        const label = `#${i + 1} · ${item.timestamp || "?"} · ${item.speaker || "?"}${tag} · ~${s.est_tokens_total || 0} Tok · ${s.tool_count || 0} Tools${dur}`;
+        return `<option value="${i}" ${i === idx ? "selected" : ""}>${esc(label)}</option>`;
+      })
+      .join("");
+
+    const msgsHtml = (e.messages || [])
+      .map((m) => {
+        const role = m.role || "unknown";
+        const chipCls = role === "user" ? "g" : role === "assistant" ? "" : "v";
+        const content =
+          typeof m.content === "string" ? m.content : JSON.stringify(m.content, null, 2);
+        const toolCalls = m.tool_calls
+          ? `\n[tool_calls]: ${JSON.stringify(m.tool_calls, null, 2)}`
+          : "";
+        return `<div class="item">
+          <div class="grow">
+            <div class="t"><span class="chip ${chipCls}">${esc(role)}</span></div>
+            <div class="msg mono" style="font-size:12px;">${esc(content + toolCalls)}</div>
+          </div>
+        </div>`;
+      })
+      .join("");
+
+    const toolsHtml = (e.tools || [])
+      .map((t) => {
+        const props = Object.keys(t.parameters?.properties || {});
+        return `<div class="item">
+          <div class="grow">
+            <div class="t">
+              <b style="color:var(--cyan);">${esc(t.name)}</b>
+              ${props.length ? `<span class="chip x">${esc(props.join(", "))}</span>` : ""}
+            </div>
+            ${t.description ? `<div class="small">${esc(t.description)}</div>` : ""}
+          </div>
+        </div>`;
+      })
+      .join("");
+
+    return `
+      <div class="card">
+        <div class="row wrap" style="justify-content:space-between; margin-bottom:12px;">
+          <h2 style="margin:0; flex:1;">${this._t("Prompt-Inspektor (Ollama Payloads)", "Prompt Inspector (Ollama Payloads)")}</h2>
+          <button class="btn ghost sm" data-act="core-insp-refresh">${this._t("Aktualisieren", "Refresh")}</button>
+          <button class="btn ghost sm" data-act="core-insp-copy">${this._t("Roh-JSON kopieren", "Copy Raw JSON")}</button>
+          <button class="btn danger sm" data-act="core-insp-clear">${this._t("Verlauf leeren", "Clear")}</button>
+        </div>
+
+        <div class="fg" style="margin-bottom:12px;">
+          <label>${this._t(`Mitgeschnittene Anfrage (${list.length} im RAM)`, `Captured Request (${list.length} in RAM)`)}</label>
+          <select id="cc-insp-select" class="mono">${optionsHtml}</select>
+        </div>
+
+        <div class="chips" style="margin-bottom:14px;">
+          <span class="chip">${esc(e.assistant_name || "AI Core")}</span>
+          <span class="chip v">${esc(e.model || "?")}</span>
+          <span class="chip x">${esc(e.endpoint || "/v1/chat/completions")}</span>
+          <span class="chip g">${this._t("Sprecher", "Speaker")}: ${esc(e.speaker || "?")}</span>
+          ${e.is_system ? `<span class="chip a">System-Prompt</span>` : ""}
+          ${e.is_ephemeral ? `<span class="chip a">${this._t("Flüchtig", "Ephemeral")}</span>` : ""}
+          ${resp?.total_s != null ? `<span class="chip">${resp.total_s}s (TTFT ${resp.ttft_s ?? "?"}s)</span>` : ""}
+        </div>
+
+        <div class="tiles">
+          <div class="tile c"><b>~${st.est_tokens_total || 0}</b><span>${this._t("Tokens Gesamt", "Total Tokens")}</span></div>
+          <div class="tile"><b>~${st.est_tokens_base_sys || 0}</b><span>${this._t("Basis-Prompt", "Base System")}</span></div>
+          <div class="tile m"><b>~${st.est_tokens_injection || 0}</b><span>${this._t("Memory-Injektion", "Memory Inject")}</span></div>
+          <div class="tile"><b>~${st.est_tokens_messages || 0}</b><span>${this._t("Verlauf & Turn", "History & Turn")}</span></div>
+          <div class="tile a"><b>~${st.est_tokens_tools || 0}</b><span>Tools (${st.tool_count || 0})</span></div>
+          <div class="tile"><b>${st.graph_hits || 0}G · ${st.diary_hits || 0}T · ${st.recent_msgs || 0}H</b><span>${this._t("Memory-Treffer", "Memory Hits")}</span></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <details open>
+          <summary style="cursor:pointer; font-weight:700; color:var(--cyan); letter-spacing:0.06em; text-transform:uppercase; font-size:12.5px;">
+            1. ${this._t("Injiziertes Gedächtnis & Kontext", "Injected Memory & Context")} (~${st.est_tokens_injection || 0} Tokens)
+          </summary>
+          <div style="margin-top:10px;">
+            ${
+              e.memory_injection
+                ? `<pre class="manifest" style="max-height:360px; white-space:pre-wrap;">${esc(e.memory_injection)}</pre>`
+                : `<div class="small">${this._t("Keine Gedächtnis-Injektion bei diesem Turn (z. B. System- oder flüchtige Anfrage).", "No memory injection for this turn (e.g. system or ephemeral request).")}</div>`
+            }
+          </div>
+        </details>
+      </div>
+
+      <div class="card">
+        <details>
+          <summary style="cursor:pointer; font-weight:700; color:var(--cyan); letter-spacing:0.06em; text-transform:uppercase; font-size:12.5px;">
+            2. ${this._t("Basis-System-Prompt (von Home Assistant)", "Base System Prompt (from Home Assistant)")} (~${st.est_tokens_base_sys || 0} Tokens)
+          </summary>
+          <div style="margin-top:10px;">
+            <pre class="manifest" style="max-height:380px; white-space:pre-wrap;">${esc(e.base_system_prompt || "")}</pre>
+          </div>
+        </details>
+      </div>
+
+      <div class="card">
+        <details open>
+          <summary style="cursor:pointer; font-weight:700; color:var(--cyan); letter-spacing:0.06em; text-transform:uppercase; font-size:12.5px;">
+            3. ${this._t("Nachrichten-Verlauf & Anfrage", "Message History & Prompt")} (${(e.messages || []).length})
+          </summary>
+          <div class="list scroll-list" style="margin-top:10px; max-height:420px;">
+            ${msgsHtml || `<div class="empty">${this._t("Keine Nachrichten", "No messages")}</div>`}
+          </div>
+        </details>
+      </div>
+
+      ${
+        resp
+          ? `<div class="card">
+              <details open>
+                <summary style="cursor:pointer; font-weight:700; color:var(--cyan); letter-spacing:0.06em; text-transform:uppercase; font-size:12.5px;">
+                  4. ${this._t("Modellantwort", "Model Response")} (${resp.total_s ?? "?"}s)
+                </summary>
+                <div style="margin-top:10px;">
+                  <pre class="manifest" style="max-height:320px; white-space:pre-wrap;">${esc(resp.text || "")}</pre>
+                </div>
+              </details>
+            </div>`
+          : ""
+      }
+
+      <div class="card">
+        <details>
+          <summary style="cursor:pointer; font-weight:700; color:var(--cyan); letter-spacing:0.06em; text-transform:uppercase; font-size:12.5px;">
+            5. ${this._t("Übergebene Werkzeuge (Tools)", "Passed Tools")} (${st.tool_count || 0})
+          </summary>
+          <div class="list scroll-list" style="margin-top:10px; max-height:380px;">
+            ${toolsHtml || `<div class="empty">${this._t("Keine Tools übergeben", "No tools passed")}</div>`}
+          </div>
+        </details>
+      </div>
+
+      <div class="card">
+        <details>
+          <summary style="cursor:pointer; font-weight:700; color:var(--cyan); letter-spacing:0.06em; text-transform:uppercase; font-size:12.5px;">
+            6. ${this._t("Komplettes Ollama Roh-JSON (raw_payload)", "Full Ollama Raw JSON (raw_payload)")}
+          </summary>
+          <div style="margin-top:10px;">
+            <pre class="manifest" style="max-height:480px;">${esc(JSON.stringify(e.raw_payload || {}, null, 2))}</pre>
+          </div>
+        </details>
+      </div>`;
+  },
+
+  async _copyInspectorJson() {
+    const list = this._corePrompts || [];
+    const idx = Math.min(Math.max(0, this._corePromptIdx || 0), list.length - 1);
+    const entry = list[idx];
+    if (!entry) return;
+    const ok = await copyText(JSON.stringify(entry.raw_payload || entry, null, 2));
+    this._toast(
+      ok
+        ? this._t("Ollama Roh-JSON in die Zwischenablage kopiert!", "Ollama raw JSON copied to clipboard!")
+        : this._t("Kopieren fehlgeschlagen.", "Copy failed."),
+      !ok
+    );
   },
 };

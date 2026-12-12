@@ -21,7 +21,7 @@ class AIStudioPanel extends HTMLElement {
     this._tab = this._savedTab();
     this._theme = this._savedTheme();
     this._agentMode = false;
-    this._coreSub = "config"; // config | prompt | security | logs
+    this._coreSub = "config"; // config | prompt | security | logs | inspector
     this._memSub = "core_buffer"; // core_buffer | core_diary | core_graph | plugin
 
     this._entryId = null;
@@ -43,6 +43,9 @@ class AIStudioPanel extends HTMLElement {
     this._coreRestartFields = [];
     this._coreSecrets = null;
     this._coreLogs = [];
+    this._corePrompts = [];
+    this._corePromptIdx = 0;
+    this._corePromptError = null;
     this._coreModels = [];
     this._coreManifest = null;
     this._coreTestResult = null;
@@ -347,6 +350,21 @@ class AIStudioPanel extends HTMLElement {
           .catch(() => {})
       );
     }
+    if (this._coreSub === "inspector") {
+      jobs.push(
+        this._ws("ai_plugin/core/debug/prompts")
+          .then((r) => {
+            this._corePrompts = r.entries || [];
+            this._corePromptError = null;
+            if (this._corePromptIdx >= this._corePrompts.length) {
+              this._corePromptIdx = 0;
+            }
+          })
+          .catch((e) => {
+            this._corePromptError = e.message || String(e);
+          })
+      );
+    }
     await Promise.all(jobs);
     this._renderMain();
   }
@@ -434,6 +452,24 @@ class AIStudioPanel extends HTMLElement {
         const r = await this._ws("ai_plugin/core/logs", { limit: 180 });
         this._coreLogs = r.entries || [];
         this._renderCoreLogsOnly();
+      } catch (_e) {
+        /* ignore transient poll error */
+      }
+    } else if (this._tab === "aicore" && this._coreSub === "inspector" && this._coreEnabled()) {
+      try {
+        const r = await this._ws("ai_plugin/core/debug/prompts");
+        const next = r.entries || [];
+        const prevTopId = this._corePrompts[0]?.id;
+        const nextTopId = next[0]?.id;
+        if (nextTopId && nextTopId !== prevTopId) {
+          if (this._corePromptIdx > 0 && prevTopId) {
+            const shifted = next.findIndex((x) => x.id === prevTopId);
+            this._corePromptIdx = shifted >= 0 ? shifted : 0;
+          }
+          this._corePrompts = next;
+          this._corePromptError = null;
+          this._renderMain();
+        }
       } catch (_e) {
         /* ignore transient poll error */
       }
@@ -714,6 +750,11 @@ class AIStudioPanel extends HTMLElement {
     if (t.id === "cc-log-level" && isChange) {
       this._logLevel = t.value;
       this._renderCoreLogsOnly();
+      return;
+    }
+    if (t.id === "cc-insp-select" && isChange) {
+      this._corePromptIdx = parseInt(t.value, 10) || 0;
+      this._renderMain();
       return;
     }
     if (t.id === "cm-search") {
@@ -1222,6 +1263,27 @@ class AIStudioPanel extends HTMLElement {
       }
     } else if (act === "core-logs-refresh") {
       await this._loadCoreDetails();
+    } else if (act === "core-insp-refresh") {
+      await this._loadCoreDetails();
+    } else if (act === "core-insp-copy") {
+      await this._copyInspectorJson();
+    } else if (act === "core-insp-clear") {
+      const ok = await this._confirm(
+        this._t("Prompt-Inspektor leeren?", "Clear prompt inspector?"),
+        this._t("Alle mitgeschnittenen Ollama-Payloads aus dem RAM von AI Core entfernen?", "Remove all captured Ollama payloads from AI Core RAM?"),
+        this._t("Leeren", "Clear"),
+        true
+      );
+      if (!ok) return;
+      try {
+        await this._ws("ai_plugin/core/debug/prompts/clear");
+        this._corePrompts = [];
+        this._corePromptIdx = 0;
+        this._toast(this._t("Prompt-Verlauf geleert.", "Prompt history cleared."));
+        this._renderMain();
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      }
     } else if (act === "core-models-refresh") {
       try {
         const r = await this._ws("ai_plugin/core/ollama/models");

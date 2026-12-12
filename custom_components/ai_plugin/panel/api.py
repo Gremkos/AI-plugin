@@ -1926,6 +1926,40 @@ async def ws_core_logs(hass, connection, msg):
         connection.send_result(msg["id"], data)
 
 
+@websocket_api.websocket_command({vol.Required("type"): "ai_plugin/core/debug/prompts", **_ENTRY})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_core_debug_prompts(hass, connection, msg):
+    data = await _proxy_core(
+        hass,
+        connection,
+        msg,
+        "GET",
+        "/debug/prompts",
+        timeout_s=8.0,
+    )
+    if data is not None:
+        connection.send_result(msg["id"], data)
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): "ai_plugin/core/debug/prompts/clear", **_ENTRY}
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_core_debug_prompts_clear(hass, connection, msg):
+    data = await _proxy_core(
+        hass,
+        connection,
+        msg,
+        "DELETE",
+        "/debug/prompts",
+        timeout_s=8.0,
+    )
+    if data is not None:
+        connection.send_result(msg["id"], data)
+
+
 @websocket_api.websocket_command({vol.Required("type"): "ai_plugin/core/wol", **_ENTRY})
 @websocket_api.require_admin
 @websocket_api.async_response
@@ -1987,6 +2021,8 @@ _COMMANDS = (
     ws_core_mem_graph_add,
     ws_core_mem_graph_delete,
     ws_core_logs,
+    ws_core_debug_prompts,
+    ws_core_debug_prompts_clear,
     ws_core_wol,
 )
 
