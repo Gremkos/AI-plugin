@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/Gremkos/AI-plugin/main/custom_components/ai_plugin/brand/icon@2x.png" alt="AI Plugin" width="128" height="128">
+  <img src="https://raw.githubusercontent.com/Gremkos/AI-plugin/main/custom_components/ai_plugin/brand/icon@2x.png" alt="AI Studio" width="128" height="128">
 </p>
 
-<h1 align="center">AI Plugin &amp; AI Studio for Home Assistant (Gremkos Fork)</h1>
+<h1 align="center">AI Studio for Home Assistant (Gremkos Fork)</h1>
 
 <p align="center">
   <b>A voice-first conversation agent for Home Assistant, built for local LLMs — extended with the unified AI Studio sidebar control center, a persistent multimodal Agent chat workspace, optional AI Core backend bridge, Admin-MCP access control, camera vision, Jinja2 To-do prompt injection, offline Assist fallback, ephemeral announcement filtering, and dashboard-ready live timers.</b>
@@ -33,7 +33,7 @@
 > **Based on the original project by [@bigbabol1](https://github.com/bigbabol1/AI-plugin):**
 > This repository is an actively maintained custom fork of [**bigbabol1/AI-plugin**](https://github.com/bigbabol1/AI-plugin). Huge thanks to [@bigbabol1](https://github.com/bigbabol1) for creating the core architecture, voice pipeline, local Voice-ID, conversation diary, benchmark suite, and the v1.4.0 Control Center &amp; diagnostic entity foundation. The full original documentation is preserved further down in collapsible sections so everything stays in one place.
 
-AI Plugin makes any OpenAI-compatible or Ollama model the **Assist conversation agent** for your home — including Ollama, custom local FastAPI/memory proxies (AI Core), llama.cpp, LM Studio, OpenAI, and xAI. It handles device control, sensor questions, timers, camera vision, web search, and memory by voice or in text.
+**AI Studio** *(domain: `ai_plugin`)* makes any OpenAI-compatible or Ollama model the **Assist conversation agent** for your home — including Ollama, custom local FastAPI/memory proxies (AI Core), llama.cpp, LM Studio, OpenAI, and xAI. It handles device control, sensor questions, timers, camera vision, web search, and memory by voice or in text.
 
 It is designed around a constraint most agents ignore: **a 7–12B model on modest local hardware (8–16 GB VRAM)**. Common commands skip the LLM entirely, prompts stay prefix-cache stable, and strict guardrails prevent hallucinated actions.
 
@@ -44,7 +44,7 @@ Everything added or refined in **`Gremkos/AI-plugin`** on top of upstream:
 - **💬 Persistent Agent Chat Workspace (Multimodal &amp; Live Streaming)**
   - Toggleable **Agent** button right in the AI Studio header (next to the theme switcher): hides the bottom navigation bar and opens a clean, full-screen chat workspace with a collapsible multi-chat sidebar.
   - **Synced in Home Assistant:** Conversations are persisted server-side in Home Assistant (`.storage/ai_plugin_agent_chats`), so you can start a chat on your PC and continue seamlessly on your tablet or phone.
-  - **Direct Orchestrator &amp; Admin Identity:** Sends turns directly through the selected AI Plugin instance with your logged-in HA admin `user_id` — smart-home tools, Admin-MCP, and your configured persona work immediately without satellite Voice-ID fallback or unwanted room media ducking.
+  - **Direct Orchestrator &amp; Admin Identity:** Sends turns directly through the selected AI Studio instance with your logged-in HA admin `user_id` — smart-home tools, Admin-MCP, and your configured persona work immediately without satellite Voice-ID fallback or unwanted room media ducking.
   - **Multimodal Image Upload:** Attach up to 4 images per message via **Upload image**, **Drag &amp; Drop**, or **`Ctrl + V`** directly from your clipboard (automatically resized client-side for fast vision analysis).
   - **Live Streaming, Code Blocks &amp; Telemetry:** Streams replies token-by-token over WebSocket, renders fenced code blocks with an HTTP-safe one-click **Copy** button, and displays exact response time, active model, and called tools below every reply — ideal for testing shortcuts and multi-instance setups (e.g. a dedicated coding pipeline alongside your daily voice assistant).
   - **Per-Chat Memory Toggle (`[Chat]`):** Flip **Memory** off for any chat to automatically prepend `[Chat]` to outgoing turns, letting AI Core skip diary/graph archiving via its *Ephemeral prefixes* while keeping your short-term chat context intact.
@@ -103,14 +103,14 @@ Everything added or refined in **`Gremkos/AI-plugin`** on top of upstream:
 | **Model** | LLM provider URL, model picker, context window, reasoning, temperature, `top_p`, max tokens, keep-alive, and timeout |
 | **Dialog** | Camera vision, multimodal audio, voice mode, follow-up listening, auto-ducking, self-echo filter, timer chimes, offline fallback, location bias, and sidebar/theme settings |
 | **Voice** | Local speaker recognition (TitaNet-small) settings, per-person voice enrollment, room coverage, and profile deletion |
-| **Memory** | Separated cleanly into **AI Core** (*Short-term Buffer*, *ChromaDB Diary*, *KùzuDB Knowledge Graph*) and **AI Plugin** (*Saved Facts*, *Plugin Diary*, *Scheduled Alarms &amp; Reminders*) |
+| **Memory** | Separated cleanly into **AI Core** (*Short-term Buffer*, *ChromaDB Diary*, *KùzuDB Knowledge Graph*) and **AI Studio** (*Saved Facts*, *Local Diary*, *Scheduled Alarms &amp; Reminders*) |
 | **Tools** | Built-in features, To-Do prompt injector, web search backends, Admin-MCP access control, and an in-place HTTP/stdio MCP server editor |
 
-You can switch the visual theme at any time using the button in the top-right header (**AI Studio** glass theme vs. **HA-Design**, which automatically inherits your active Home Assistant theme), or click **Agent** right next to it to jump straight into full-screen chat. When you have multiple AI Plugin instances configured (e.g. a fast 12B voice assistant and a larger 26B coding profile), the header dropdown lets you switch between them live inside the Agent. To hide the sidebar entry completely, toggle **Show AI Studio in sidebar** off under **Dialog → System**.
+You can switch the visual theme at any time using the button in the top-right header (**AI Studio** glass theme vs. **HA-Design**, which automatically inherits your active Home Assistant theme), or click **Agent** right next to it to jump straight into full-screen chat. When you have multiple AI Studio instances configured (e.g. a fast 12B voice assistant and a larger 26B coding profile), the header dropdown lets you switch between them live inside the Agent. To hide the sidebar entry completely, toggle **Show AI Studio in sidebar** off under **Dialog → System**.
 
 ### What is an "AI Core" (and do I need one)?
 
-**No — AI Core is 100 % optional.** If you connect AI Plugin directly to Ollama, llama.cpp, LM Studio, or a cloud provider, leave **Enable AI Core connection** off and AI Studio works cleanly as a standalone control center for AI Plugin.
+**No — AI Core is 100 % optional.** If you connect AI Studio directly to Ollama, llama.cpp, LM Studio, or a cloud provider, leave **Enable AI Core connection** off and AI Studio works cleanly as a standalone control center.
 
 An **AI Core** is an external companion/memory backend running on a separate machine (typically your local GPU PC) that sits between Home Assistant and Ollama — for example, a custom FastAPI server providing:
 - Hybrid long-term memory (e.g. SQLite short-term chat buffer + ChromaDB vector/BM25 semantic diary + KùzuDB knowledge graph)
@@ -170,15 +170,15 @@ Any custom backend that implements the following JSON endpoints under the chosen
 [![Open your Home Assistant instance and open this repository in HACS.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=Gremkos&repository=AI-plugin&category=integration)
 
 1. In **HACS → ⋮ → Custom repositories**, add `https://github.com/Gremkos/AI-plugin` with category **Integration** (or use the button above).
-2. Install **AI Plugin**, then **restart Home Assistant**.
+2. Install **AI Studio**, then **restart Home Assistant**.
 3. Add the integration:
 
-   [![Open your Home Assistant instance and start setting up AI Plugin.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=ai_plugin)
+   [![Open your Home Assistant instance and start setting up AI Studio.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=ai_plugin)
 
-4. Go to **Settings → Voice assistants**, open your assistant, and set **Conversation agent** to *AI Plugin*.
+4. Go to **Settings → Voice assistants**, open your assistant, and set **Conversation agent** to *AI Studio*.
 5. Open **AI Studio** from your Home Assistant sidebar to monitor status, tweak settings, chat via **Agent**, or optionally connect an **AI Core** backend.
 
-Every setting can also still be changed under **Settings → Devices &amp; services → AI Plugin → Configure**.
+Every setting can also still be changed under **Settings → Devices &amp; services → AI Studio → Configure**.
 
 ## Fork features in detail
 
@@ -622,7 +622,7 @@ Home Assistant's own Assist tools (`HassTurnOn`, `HassClimateSetTemperature`, `G
 |---------|-----|
 | "Cannot connect" during setup | Ensure the Provider URL ends in `/v1` and is reachable from the HA host. |
 | AI Studio does not appear in the sidebar | Verify you are logged in as a Home Assistant administrator, **Show AI Studio in sidebar** is enabled, and reload the browser with `Ctrl + F5` after restarting HA. |
-| Agent forgets follow-up messages when Memory is off | Add `[Chat]` **only** to **AI Core → Ephemeral prefixes**, not to the AI Plugin's own ephemeral prefix option, so in-session chat context stays intact. |
+| Agent forgets follow-up messages when Memory is off | Add `[Chat]` **only** to **AI Core → Ephemeral prefixes**, not to AI Studio's own ephemeral prefix option, so in-session chat context stays intact. |
 | AI Core shows as offline / unreachable | Use the LAN IP of your AI Core host (not `127.0.0.1`), verify the firewall allows the configured port, and ensure Home Assistant's IP is on the AI Core IP whitelist. |
 | Local LLM PC is asleep / offline | Enable **Offline Assist fallback** for seamless HA Assist voice commands, and optionally set a **Wake-on-LAN MAC** under **AI Studio → AI Core** to wake the PC on demand. |
 | `sensor.ai_plugin_assist_status` stays on `listening` | Update to latest `main` — STT `try/finally` cleanup and the 25 s auto-idle watchdog clear cancelled or empty turns automatically. |

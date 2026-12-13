@@ -41,7 +41,7 @@
           "max_results": "Results per search"
         },
         "data_description": {
-          "web_search_enabled": "AI Plugin will search the internet to answer questions about current events, weather, and more.",
+          "web_search_enabled": "AI Studio will search the internet to answer questions about current events, weather, and more.",
           "web_search_backend": "DuckDuckGo is free but unofficial — it may occasionally be unavailable. Brave Search is recommended.",
           "brave_api_key": "Free tier: 2,000 requests/month. Get a key at brave.com/search/api",
           "tavily_api_key": "Free tier: 1,000 requests/month.",
@@ -86,14 +86,14 @@
         "data_description": {
           "system_prompt": "Optional instructions added to every conversation. Leave blank to use the default.",
           "context_window": "Maximum context your model supports. Check your model's documentation.",
-          "summarization_enabled": "When conversations get long, AI Plugin summarizes older messages to preserve memory.",
+          "summarization_enabled": "When conversations get long, AI Studio summarizes older messages to preserve memory.",
           "voice_mode": "Shorter responses optimized for text-to-speech. Enabled by default for voice assistant interactions.",
           "continue_conversation": "Whether the satellite reopens its microphone after a spoken reply, so you can answer without the wake word. Always: after every reply. Let the AI decide: only when the reply ends with a question — the model is told to ask one only when it needs your answer. Never: every turn ends after the reply. Close phrases (\"stop\", \"that's all\") and the feedback-loop guards end the conversation in every mode. Listen duration is set on the satellite (silence/VAD timeout).",
-          "follow_up_delay": "For satellites whose replies play on separate speakers (Google/Cast, Mic to MediaPlayer): the satellite reopens its microphone when its OWN playback ends, about a second before the room actually goes quiet, and records the tail of its own reply. Above 0, AI Plugin takes over — it ends the turn, waits until its reply has finished playing plus a fixed 1-second settle, waits this many seconds, then reopens the microphone itself. 1 second is a good starting point; raise it if the satellite still hears the end of its own reply. 0 keeps the satellite in charge.",
+          "follow_up_delay": "For satellites whose replies play on separate speakers (Google/Cast, Mic to MediaPlayer): the satellite reopens its microphone when its OWN playback ends, about a second before the room actually goes quiet, and records the tail of its own reply. Above 0, AI Studio takes over — it ends the turn, waits until its reply has finished playing plus a fixed 1-second settle, waits this many seconds, then reopens the microphone itself. 1 second is a good starting point; raise it if the satellite still hears the end of its own reply. 0 keeps the satellite in charge.",
           "auto_ducking": "Automatically reduces the volume of playing media players when Assist starts listening and restores it once the conversation returns to idle.",
           "enable_thinking": "Let reasoning models (qwen3, deepseek-r1) generate chain-of-thought before answering. Off by default — Assist needs final answers, not scratchpads. Internal reasoning blocks are always stripped from the displayed reply regardless of this setting. A model that cannot reason is refused here.",
           "max_tool_iterations": "Maximum tool uses per response (default: 10).",
-          "self_echo_filter": "For satellites whose replies play through a separate speaker: drop voice turns that repeat part of the reply just spoken, and fragments of one to three words heard while a speaker in the room was still playing it (a command or a yes/no is kept), so a follow-up does not loop on the reply. Mostly needed with a quiet gap of 0: above 0, AI Plugin reopens the microphone only once the room is quiet.",
+          "self_echo_filter": "For satellites whose replies play through a separate speaker: drop voice turns that repeat part of the reply just spoken, and fragments of one to three words heard while a speaker in the room was still playing it (a command or a yes/no is kept), so a follow-up does not loop on the reply. Mostly needed with a quiet gap of 0: above 0, AI Studio reopens the microphone only once the room is quiet.",
           "timer_announce": "Voice timers are announced through Mic to MediaPlayer (or assist_satellite.announce) at expiry instead of ringing on the satellite. For satellites whose own speaker is silenced. Note: the device shows no timer LEDs in this mode.",
           "timer_announce_chime": "Optional sound from your Home Assistant media folder (/media) played right before the timer announcement, or the satellite's built-in preannounce chime.",
           "feedback_loop_devices": "Satellites whose TTS plays through a separate speaker re-hear their own reply and re-trigger listening. Conversations on listed devices always end after one turn; all others honour the follow-up toggle.",
@@ -120,13 +120,13 @@
       "searxng_unreachable": "Could not reach your SearXNG instance. Check the URL."
     },
     "abort": {
-      "already_configured": "AI Plugin is already configured."
+      "already_configured": "AI Studio is already configured."
     }
   },
   "options": {
     "step": {
       "init": {
-        "title": "Configure AI Plugin",
+        "title": "Configure AI Studio",
         "menu_options": {
           "provider_settings": "Provider settings",
           "llm_settings": "Model & response behavior",
@@ -176,7 +176,7 @@
         "data_description": {
           "system_prompt": "Optional instructions added to every conversation. Leave blank to use the default.",
           "context_window": "Maximum context your model supports. Check your model's documentation.",
-          "summarization_enabled": "When conversations get long, AI Plugin summarizes older messages to preserve memory.",
+          "summarization_enabled": "When conversations get long, AI Studio summarizes older messages to preserve memory.",
           "enable_thinking": "Let reasoning models (qwen3, deepseek-r1) generate chain-of-thought before answering. Off by default — Assist needs final answers, not scratchpads. Internal reasoning blocks are always stripped from the displayed reply regardless of this setting.",
           "temperature": "Controls randomness. Lower = more focused, higher = more creative. Leave blank to use the model's default.",
           "top_p": "Nucleus sampling threshold. Leave blank to use the model's default.",
@@ -204,7 +204,7 @@
           "audio_input_enabled": "Sends voice recordings directly as audio attachments to multimodal models (such as Gemma 4 via Ollama) when audio input is available.",
           "voice_mode": "Shorter responses optimized for text-to-speech.",
           "continue_conversation": "Whether the satellite reopens its microphone after a spoken reply, so you can answer without the wake word. Always: after every reply. Let the AI decide: only when the reply ends with a question. Never: every turn ends after the reply.",
-          "follow_up_delay": "For satellites whose replies play on separate speakers: above 0, AI Plugin waits until playback finishes plus a settle gap before reopening the microphone. 0 keeps the satellite in charge.",
+          "follow_up_delay": "For satellites whose replies play on separate speakers: above 0, AI Studio waits until playback finishes plus a settle gap before reopening the microphone. 0 keeps the satellite in charge.",
           "auto_ducking": "Automatically reduces the volume of playing media players during voice turns on satellites or the HA app and restores it once idle.",
           "self_echo_filter": "For satellites whose replies play through a separate speaker: drop voice turns that repeat part of the reply just spoken.",
           "timer_announce": "Voice timers are announced through Mic to MediaPlayer (or assist_satellite.announce) at expiry instead of ringing on the satellite.",
@@ -243,7 +243,7 @@
           "max_results": "Results per search"
         },
         "data_description": {
-          "web_search_enabled": "AI Plugin will search the internet to answer questions about current events, weather, and more.",
+          "web_search_enabled": "AI Studio will search the internet to answer questions about current events, weather, and more.",
           "web_search_backend": "DuckDuckGo is free but unofficial — it may occasionally be unavailable. Brave Search is recommended.",
           "brave_api_key": "Free tier: 2,000 requests/month. Get a key at brave.com/search/api",
           "tavily_api_key": "Free tier: 1,000 requests/month.",
@@ -286,13 +286,13 @@
         "data_description": {
           "system_prompt": "Optional instructions added to every conversation. Leave blank to use the default.",
           "context_window": "Maximum context your model supports. Check your model's documentation.",
-          "summarization_enabled": "When conversations get long, AI Plugin summarizes older messages to preserve memory.",
+          "summarization_enabled": "When conversations get long, AI Studio summarizes older messages to preserve memory.",
           "voice_mode": "Shorter responses optimized for text-to-speech.",
           "continue_conversation": "Whether the satellite reopens its microphone after a spoken reply, so you can answer without the wake word. Always: after every reply. Let the AI decide: only when the reply ends with a question. Never: every turn ends after the reply. Close phrases (\"stop\", \"that's all\") and the feedback-loop guards end the conversation in every mode. Listen duration is set on the satellite (silence/VAD timeout).",
-          "follow_up_delay": "For satellites whose replies play on separate speakers (Google/Cast, Mic to MediaPlayer): the satellite reopens its microphone when its OWN playback ends, about a second before the room actually goes quiet, and records the tail of its own reply. Above 0, AI Plugin takes over — it ends the turn, waits until its reply has finished playing plus a fixed 1-second settle, waits this many seconds, then reopens the microphone itself. 1 second is a good starting point; raise it if the satellite still hears the end of its own reply. 0 keeps the satellite in charge.",
+          "follow_up_delay": "For satellites whose replies play on separate speakers (Google/Cast, Mic to MediaPlayer): the satellite reopens its microphone when its OWN playback ends, about a second before the room actually goes quiet, and records the tail of its own reply. Above 0, AI Studio takes over — it ends the turn, waits until its reply has finished playing plus a fixed 1-second settle, waits this many seconds, then reopens the microphone itself. 1 second is a good starting point; raise it if the satellite still hears the end of its own reply. 0 keeps the satellite in charge.",
           "enable_thinking": "Let reasoning models (qwen3, deepseek-r1) generate chain-of-thought before answering. Off by default — Assist needs final answers, not scratchpads. Internal reasoning blocks are always stripped from the displayed reply regardless of this setting. A model that cannot reason is refused here.",
           "max_tool_iterations": "Maximum tool uses per response (default: 10).",
-          "self_echo_filter": "For satellites whose replies play through a separate speaker: drop voice turns that repeat part of the reply just spoken, and fragments of one to three words heard while a speaker in the room was still playing it (a command or a yes/no is kept), so a follow-up does not loop on the reply. Mostly needed with a quiet gap of 0: above 0, AI Plugin reopens the microphone only once the room is quiet.",
+          "self_echo_filter": "For satellites whose replies play through a separate speaker: drop voice turns that repeat part of the reply just spoken, and fragments of one to three words heard while a speaker in the room was still playing it (a command or a yes/no is kept), so a follow-up does not loop on the reply. Mostly needed with a quiet gap of 0: above 0, AI Studio reopens the microphone only once the room is quiet.",
           "timer_announce": "Voice timers are announced through Mic to MediaPlayer (or assist_satellite.announce) at expiry instead of ringing on the satellite. For satellites whose own speaker is silenced. Note: the device shows no timer LEDs in this mode.",
           "feedback_loop_devices": "Satellites whose TTS plays through a separate speaker re-hear their own reply and re-trigger listening. Conversations on listed devices always end after one turn.",
           "keep_alive": "How long Ollama keeps the model in VRAM after a request. Empty = server default (5m). Use -1 for always loaded.",
@@ -308,7 +308,7 @@
       },
       "mcp_servers": {
         "title": "MCP Servers & Admin Protection",
-        "description": "Connect AI Plugin to external tools via the Model Context Protocol (MCP) and optionally restrict full device and tool control to a single admin person.\n\nConfigured servers:\n{servers}",
+        "description": "Connect AI Studio to external tools via the Model Context Protocol (MCP) and optionally restrict full device and tool control to a single admin person.\n\nConfigured servers:\n{servers}",
         "data": {
           "admin_mcp_enabled": "Enable Admin Mode (MCP-Admin)",
           "admin_person": "Admin person (full access)",
@@ -486,7 +486,7 @@
           "tool_broadcast": "\"Announce that dinner is ready\" is spoken on the satellites in all other rooms. Off, Home Assistant's own announcement tool is left out too, so your own announcement script gets the request.",
           "tool_move_music": "\"Move the music to the bedroom\". Needs Music Assistant.",
           "tool_find_phone": "\"Where is my phone?\" rings the phone of the person asking.",
-          "tool_todo_injector": "Injects open items from the 'AI Plugin - Injektor' (todo.ai_plugin_injektor) to-do list as mandatory rules into every turn. Requires Home Assistant's Local To-do integration; when enabled, the plugin automatically creates the list if it does not exist yet. (e.g., “the title and description of open entries are combined and inserted”). However, this is not mandatory.",
+          "tool_todo_injector": "Injects open items from the 'AI Studio - Injektor' (todo.ai_plugin_injektor) to-do list as mandatory rules into every turn. Requires Home Assistant's Local To-do integration; when enabled, the plugin automatically creates the list if it does not exist yet. (e.g., “the title and description of open entries are combined and inserted”). However, this is not mandatory.",
           "offline_fallback": "Automatically routes requests to Home Assistant's built-in Assist when the AI server is asleep or unreachable.",
           "worker_status_entity": "Optional sensor reporting the AI backend state (e.g. offline or idle). When offline, requests are forwarded immediately without waiting for a timeout."
         }
@@ -502,7 +502,7 @@
       "invalid_url": "Enter a valid URL (e.g. http://localhost:11434/v1)",
       "searxng_unreachable": "Could not reach your SearXNG instance. Check the URL.",
       "command_required": "Enter a command to run.",
-      "todo_injector_unavailable": "Could not create the 'AI Plugin - Injektor' list. Make sure Home Assistant's Local To-do integration is available."
+      "todo_injector_unavailable": "Could not create the 'AI Studio - Injektor' list. Make sure Home Assistant's Local To-do integration is available."
     },
     "abort": {
       "voice_id_disabled": "Turn on voice recognition in Settings first.",

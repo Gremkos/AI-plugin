@@ -41,7 +41,7 @@
           "max_results": "Ergebnisse pro Suche"
         },
         "data_description": {
-          "web_search_enabled": "AI Plugin durchsucht das Internet, um Fragen zu aktuellen Ereignissen, Wetter und mehr zu beantworten.",
+          "web_search_enabled": "AI Studio durchsucht das Internet, um Fragen zu aktuellen Ereignissen, Wetter und mehr zu beantworten.",
           "web_search_backend": "DuckDuckGo ist kostenlos, aber inoffiziell und gelegentlich nicht erreichbar. Brave Search wird empfohlen.",
           "brave_api_key": "Kostenloses Kontingent: 2.000 Anfragen/Monat. Schlüssel unter brave.com/search/api erhältlich.",
           "tavily_api_key": "Kostenloses Kontingent: 1.000 Anfragen/Monat.",
@@ -85,10 +85,10 @@
         "data_description": {
           "system_prompt": "Optionale Anweisungen, die jedem Gespräch hinzugefügt werden. Leer lassen für den Standardwert.",
           "context_window": "Maximales Kontextfenster, das dein Modell unterstützt. Prüfe die Dokumentation deines Modells.",
-          "summarization_enabled": "Wenn Gespräche lang werden, fasst AI Plugin ältere Nachrichten zusammen, um den Kontext zu erhalten.",
+          "summarization_enabled": "Wenn Gespräche lang werden, fasst AI Studio ältere Nachrichten zusammen, um den Kontext zu erhalten.",
           "voice_mode": "Kürzere Antworten, optimiert für Sprachausgabe (TTS). Standardmäßig für Sprachassistenten aktiviert.",
           "continue_conversation": "Legt fest, ob das Mikrofon nach einer gesprochenen Antwort wieder geöffnet wird, damit du ohne Aktivierungswort antworten kannst. Immer: nach jeder Antwort. KI entscheiden lassen: nur wenn die Antwort mit einer Frage endet. Nie: nach jeder Antwort beenden. Schlusswörter (\"Stopp\", \"Das war's\") beenden das Gespräch in jedem Modus.",
-          "follow_up_delay": "Für Satelliten, deren Antworten über separate Lautsprecher laufen: Ab einem Wert über 0 übernimmt AI Plugin die Steuerung und wartet nach der Sprachausgabe diese Anzahl Sekunden, bevor das Mikrofon wieder geöffnet wird. 0 überlässt die Steuerung dem Satelliten.",
+          "follow_up_delay": "Für Satelliten, deren Antworten über separate Lautsprecher laufen: Ab einem Wert über 0 übernimmt AI Studio die Steuerung und wartet nach der Sprachausgabe diese Anzahl Sekunden, bevor das Mikrofon wieder geöffnet wird. 0 überlässt die Steuerung dem Satelliten.",
           "auto_ducking": "Regelt die Lautstärke laufender Mediaplayer automatisch herunter, sobald Assist zuhört oder antwortet, und stellt die ursprüngliche Lautstärke bei Leerlauf (idle) wieder her.",
           "enable_thinking": "Erlaubt Reasoning-Modellen (z. B. qwen3, deepseek-r1) vor der Antwort interne Gedankengänge zu erzeugen. Standardmäßig aus – Assist benötigt direkte Antworten. Interne Denkblöcke werden immer herausgefiltert.",
           "max_tool_iterations": "Maximale Anzahl an Tool-Aufrufen pro Antwort (Standard: 10).",
@@ -118,13 +118,13 @@
       "searxng_unreachable": "Deine SearXNG-Instanz konnte nicht erreicht werden. Prüfe die URL."
     },
     "abort": {
-      "already_configured": "AI Plugin ist bereits eingerichtet."
+      "already_configured": "AI Studio ist bereits eingerichtet."
     }
   },
   "options": {
     "step": {
       "init": {
-        "title": "AI Plugin konfigurieren",
+        "title": "AI Studio konfigurieren",
         "menu_options": {
           "provider_settings": "Anbieter-Einstellungen",
           "llm_settings": "Modell & Antwortverhalten",
@@ -174,7 +174,7 @@
         "data_description": {
           "system_prompt": "Optionale Anweisungen, die jedem Gespräch hinzugefügt werden. Leer lassen für den Standardwert.",
           "context_window": "Maximales Kontextfenster, das dein Modell unterstützt. Prüfe die Dokumentation deines Modells.",
-          "summarization_enabled": "Wenn Gespräche lang werden, fasst AI Plugin ältere Nachrichten zusammen, um den Kontext zu erhalten.",
+          "summarization_enabled": "Wenn Gespräche lang werden, fasst AI Studio ältere Nachrichten zusammen, um den Kontext zu erhalten.",
           "enable_thinking": "Erlaubt Reasoning-Modellen (z. B. qwen3, deepseek-r1) vor der Antwort interne Gedankengänge zu erzeugen. Standardmäßig aus – Assist benötigt direkte Antworten. Interne Denkblöcke werden immer herausgefiltert.",
           "temperature": "Steuert die Kreativität. Niedriger = fokussierter, höher = kreativer. Leer lassen für den Standardwert des Modells.",
           "top_p": "Schwellenwert für Nucleus-Sampling. Leer lassen für den Standardwert des Modells.",
@@ -203,7 +203,7 @@
           "audio_input_enabled": "Sendet Sprachaufnahmen direkt als Audio-Anhang an multimodale Modelle (z. B. Gemma 4 über Ollama), sobald Audio-Input verfügbar ist.",
           "voice_mode": "Kürzere Antworten, optimiert für Sprachausgabe (TTS).",
           "continue_conversation": "Legt fest, ob das Mikrofon nach einer gesprochenen Antwort wieder geöffnet wird, damit du ohne Aktivierungswort antworten kannst. Immer: nach jeder Antwort. KI entscheiden lassen: nur wenn die Antwort mit einer Frage endet. Nie: nach jeder Antwort beenden. Schlusswörter (\"Stopp\", \"Das war's\") beenden das Gespräch in jedem Modus.",
-          "follow_up_delay": "Für Satelliten, deren Antworten über separate Lautsprecher laufen: Ab einem Wert über 0 übernimmt AI Plugin die Steuerung und wartet nach der Sprachausgabe diese Anzahl Sekunden, bevor das Mikrofon wieder geöffnet wird. 0 überlässt die Steuerung dem Satelliten.",
+          "follow_up_delay": "Für Satelliten, deren Antworten über separate Lautsprecher laufen: Ab einem Wert über 0 übernimmt AI Studio die Steuerung und wartet nach der Sprachausgabe diese Anzahl Sekunden, bevor das Mikrofon wieder geöffnet wird. 0 überlässt die Steuerung dem Satelliten.",
           "auto_ducking": "Regelt die Lautstärke laufender Mediaplayer bei Sprachinteraktionen über Satelliten oder die HA-App automatisch herunter und stellt sie bei Leerlauf (idle) wieder her.",
           "self_echo_filter": "Für Satelliten mit separatem Lautsprecher: Verwirft Spracheingaben, die Teile der gerade gesprochenen Antwort wiederholen, damit keine Endlosschleife entsteht.",
           "timer_announce": "Sprach-Timer werden bei Ablauf über den Mediaplayer (oder assist_satellite.announce) angesagt, statt auf dem Satelliten zu klingeln.",
@@ -243,7 +243,7 @@
           "max_results": "Ergebnisse pro Suche"
         },
         "data_description": {
-          "web_search_enabled": "AI Plugin durchsucht das Internet, um Fragen zu aktuellen Ereignissen, Wetter und mehr zu beantworten.",
+          "web_search_enabled": "AI Studio durchsucht das Internet, um Fragen zu aktuellen Ereignissen, Wetter und mehr zu beantworten.",
           "web_search_backend": "DuckDuckGo ist kostenlos, aber inoffiziell und gelegentlich nicht erreichbar. Brave Search wird empfohlen.",
           "brave_api_key": "Kostenloses Kontingent: 2.000 Anfragen/Monat. Schlüssel unter brave.com/search/api erhältlich.",
           "tavily_api_key": "Kostenloses Kontingent: 1.000 Anfragen/Monat.",
@@ -287,10 +287,10 @@
         "data_description": {
           "system_prompt": "Optionale Anweisungen, die jedem Gespräch hinzugefügt werden. Leer lassen für den Standardwert.",
           "context_window": "Maximales Kontextfenster, das dein Modell unterstützt. Prüfe die Dokumentation deines Modells.",
-          "summarization_enabled": "Wenn Gespräche lang werden, fasst AI Plugin ältere Nachrichten zusammen, um den Kontext zu erhalten.",
+          "summarization_enabled": "Wenn Gespräche lang werden, fasst AI Studio ältere Nachrichten zusammen, um den Kontext zu erhalten.",
           "voice_mode": "Kürzere Antworten, optimiert für Sprachausgabe (TTS).",
           "continue_conversation": "Legt fest, ob das Mikrofon nach einer gesprochenen Antwort wieder geöffnet wird, damit du ohne Aktivierungswort antworten kannst. Immer: nach jeder Antwort. KI entscheiden lassen: nur wenn die Antwort mit einer Frage endet. Nie: nach jeder Antwort beenden. Schlusswörter (\"Stopp\", \"Das war's\") beenden das Gespräch in jedem Modus.",
-          "follow_up_delay": "Für Satelliten, deren Antworten über separate Lautsprecher laufen: Ab einem Wert über 0 übernimmt AI Plugin die Steuerung und wartet nach der Sprachausgabe diese Anzahl Sekunden, bevor das Mikrofon wieder geöffnet wird. 0 überlässt die Steuerung dem Satelliten.",
+          "follow_up_delay": "Für Satelliten, deren Antworten über separate Lautsprecher laufen: Ab einem Wert über 0 übernimmt AI Studio die Steuerung und wartet nach der Sprachausgabe diese Anzahl Sekunden, bevor das Mikrofon wieder geöffnet wird. 0 überlässt die Steuerung dem Satelliten.",
           "auto_ducking": "Regelt die Lautstärke laufender Mediaplayer automatisch herunter, sobald Assist zuhört oder antwortet, und stellt die ursprüngliche Lautstärke bei Leerlauf (idle) wieder her.",
           "enable_thinking": "Erlaubt Reasoning-Modellen (z. B. qwen3, deepseek-r1) vor der Antwort interne Gedankengänge zu erzeugen. Standardmäßig aus – Assist benötigt direkte Antworten. Interne Denkblöcke werden immer herausgefiltert.",
           "max_tool_iterations": "Maximale Anzahl an Tool-Aufrufen pro Antwort (Standard: 10).",
@@ -310,7 +310,7 @@
       },
       "mcp_servers": {
         "title": "MCP-Server & Admin-Schutz",
-        "description": "Verbinde AI Plugin über das Model Context Protocol (MCP) mit weiteren Tools (z. B. auf deinem Windows-PC) und lege fest, ob nur eine Admin-Person vollen Zugriff auf alle Geräte und Tools hat.\n\nKonfigurierte Server:\n{servers}",
+        "description": "Verbinde AI Studio über das Model Context Protocol (MCP) mit weiteren Tools (z. B. auf deinem Windows-PC) und lege fest, ob nur eine Admin-Person vollen Zugriff auf alle Geräte und Tools hat.\n\nKonfigurierte Server:\n{servers}",
         "data": {
           "admin_mcp_enabled": "Admin-Modus (MCP-Admin) aktivieren",
           "admin_person": "Admin-Person (Vollzugriff)",
@@ -488,7 +488,7 @@
           "tool_broadcast": "\"Sage durch, dass das Essen fertig ist\" wird auf den Satelliten in allen anderen Räumen angesagt.",
           "tool_move_music": "\"Schiebe die Musik ins Schlafzimmer\". Benötigt Music Assistant.",
           "tool_find_phone": "\"Wo ist mein Telefon?\" lässt das Telefon der fragenden Person klingeln.",
-          "tool_todo_injector": "Fügt offene Einträge aus der To-do-Liste 'AI Plugin - Injektor' (todo.ai_plugin_injektor) bei jeder Anfrage als verbindliche Regeln in den Prompt ein. Setzt Home Assistants lokale To-do-Integration voraus; beim Einschalten legt das Plugin die Liste automatisch an, falls sie noch nicht existiert. (z. B. „Titel und Beschreibung offener Einträge werden kombiniert eingefügt“). Pflicht ist es aber nicht.",
+          "tool_todo_injector": "Fügt offene Einträge aus der To-do-Liste 'AI Studio - Injektor' (todo.ai_plugin_injektor) bei jeder Anfrage als verbindliche Regeln in den Prompt ein. Setzt Home Assistants lokale To-do-Integration voraus; beim Einschalten legt das Plugin die Liste automatisch an, falls sie noch nicht existiert. (z. B. „Titel und Beschreibung offener Einträge werden kombiniert eingefügt“). Pflicht ist es aber nicht.",
           "offline_fallback": "Leitet Anfragen automatisch an den integrierten Home Assistant Assist weiter, wenn der KI-Server schläft oder nicht erreichbar ist.",
           "worker_status_entity": "Optionaler Sensor, der den Zustand des KI-Backends meldet (z. B. offline oder idle). Meldet er offline, wird ohne Wartezeit direkt umgeschaltet."
         }
@@ -504,7 +504,7 @@
       "invalid_url": "Gib eine gültige URL ein (z. B. http://localhost:11434/v1)",
       "searxng_unreachable": "Deine SearXNG-Instanz konnte nicht erreicht werden. Prüfe die URL.",
       "command_required": "Gib einen auszuführenden Befehl ein.",
-      "todo_injector_unavailable": "Die Liste 'AI Plugin - Injektor' konnte nicht erstellt werden. Prüfe, ob die lokale To-do-Integration von Home Assistant verfügbar ist."
+      "todo_injector_unavailable": "Die Liste 'AI Studio - Injektor' konnte nicht erstellt werden. Prüfe, ob die lokale To-do-Integration von Home Assistant verfügbar ist."
     },
     "abort": {
       "voice_id_disabled": "Aktiviere zuerst die Stimmerkennung in den Einstellungen.",
