@@ -14,11 +14,13 @@
   <a href="https://hacs.xyz"><img src="https://img.shields.io/badge/HACS-custom-41BDF5?style=flat-square" alt="HACS custom repository"></a>
   <img src="https://img.shields.io/badge/Home%20Assistant-2025.7%2B-18BCF2?style=flat-square&logo=home-assistant&logoColor=white" alt="Home Assistant 2025.7 or newer">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial-blue?style=flat-square" alt="License: PolyForm Noncommercial 1.0.0"></a>
+  <a href="#ai-core-for-windows-coming-soon"><img src="https://img.shields.io/badge/AI%20Core%20(Windows)-coming%20soon-d92b6b?style=flat-square" alt="AI Core for Windows - Coming Soon"></a>
 </p>
 
 <p align="center">
   <a href="#whats-new-in-this-fork">What's new</a> ·
   <a href="#ai-studio--optional-ai-core-bridge">AI Studio &amp; Agent</a> ·
+  <a href="#ai-core-for-windows-coming-soon">AI Core (Windows)</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#fork-features-in-detail">Fork features</a> ·
   <a href="#entities--services-added-in-this-fork">Entities &amp; Services</a> ·
@@ -58,6 +60,7 @@ Everything added or refined in **`Gremkos/AI-plugin`** on top of upstream:
   - Connect any compatible external **AI Core** server (e.g. a dedicated local FastAPI hybrid-memory / Ollama proxy running on a GPU PC) right inside **AI Studio**.
   - **Completely optional &amp; flexible:** Freely configure the server URL, custom Admin API prefix (default `/api/admin/v1`), write-only `ADMIN_API_KEY` (stored strictly server-side in Home Assistant — never exposed to the browser), and an optional **Wake-on-LAN MAC address** to wake a sleeping GPU host with one click.
   - Full remote control when connected: live VRAM load/unload, hot-reload runtime configuration, archiver prompt editor, write-only secrets manager (with automatic key sync on rotation), endpoint protection toggles, live logs, and unified memory browsing/editing (short-term SQLite buffer, ChromaDB diary, and KùzuDB knowledge graph).
+  - **Coming soon — Turnkey Windows Installer:** A dedicated **`AI Core Setup.exe`** for Windows 10/11 (x64) is currently being finalized so you can run a full AI Core + Ollama + hybrid memory stack without manual CLI setup (see [AI Core for Windows](#ai-core-for-windows-coming-soon)).
 - **📊 Diagnostic Entities**
   - Adds diagnostic sensors (`last_reply_time`, `turns`, `safeguards`, `next_alarm`) and connectivity binary sensors (`model_server`, `model_loaded` — automatically reading VRAM via AI Core when connected, or directly from Ollama `/api/ps`).
 - **🔐 Admin-MCP mode &amp; stricter Voice-ID**
@@ -122,6 +125,28 @@ Because AI Studio communicates with your AI Core **exclusively server-side throu
 2. You can manage your local GPU server safely **from outside your home network** via Home Assistant without opening any extra ports or tunnels to your PC.
 3. If your AI Core host is shut down or hibernating, AI Studio gracefully shows an offline state and lets you wake it via **Wake-on-LAN** (when a MAC address is configured).
 
+### AI Core for Windows (Coming Soon)
+
+> [!TIP]
+> **Separate companion package — 100 % optional:** `AI Core Setup.exe` is an upcoming standalone Windows 10/11 (x64) installer published by **Mat7 Media**. It sets up the complete local memory, archiving, and Ollama backend on your GPU PC in one guided wizard. No release date is locked yet — the download link and checksum will be added here once the final release goes live.
+
+**What's included in the upcoming installer:**
+
+- **One-click Windows environment:** Automatically prepares Visual C++ Redistributable (x64), an isolated Python 3.12 virtual environment with all dependencies, and your folder structure (default `C:\AI_Core`).
+- **Background services (NSSM):** Registers **`OllamaService`** and **`AI_Core`** as automatic Windows services with log rotation, clean shutdown handling, and a local web dashboard (`http://127.0.0.1:8001/admin/`).
+- **Safe detection of existing Ollama setups:** Automatically detects already installed Ollama binaries (including custom paths and running Windows services) and existing model folders (`OLLAMA_MODELS` or `%USERPROFILE%\.ollama\models`). Pre-existing Ollama installations and models are **never overwritten or removed** on uninstall — AI Core only removes Ollama if it installed it itself.
+- **Hybrid memory &amp; remote controls:** Full SQLite short-term buffer, ChromaDB vector/BM25 semantic diary, KùzuDB knowledge graph, background archiver, and VRAM load/unload controls ready to link with AI Studio.
+- **Guided model download:** Lets you choose and download your local model directly inside the setup progress bar (or later anytime via `Modelle_laden.bat`):
+
+| Preset | Model | Embedding model | Approx. size | Recommended VRAM |
+|--------|-------|-----------------|--------------|------------------|
+| **Compact** | `gemma4:e4b` | `embeddinggemma-2:440m` | ~4.5 GB | 6–8 GB |
+| **Standard** | `gemma4:12b-it-qat` | `embeddinggemma-2:440m` | ~7.5 GB | 10–12+ GB |
+
+- **Ready-to-paste security &amp; onboarding:** Generates a unique `ADMIN_API_KEY` (stored locally in `.secrets.env`), adds the Windows Firewall rule for port `8001` (configurable), prepares LAN IP whitelist / CORS / trusted proxy defaults, and saves your LAN URL and API key to `Zugangsdaten.txt` on the Desktop for easy pasting into **AI Studio → AI Core**.
+- **System tray status monitor:** Launches automatically in your desktop session with a live traffic-light badge (green = active, yellow = starting/warmup, red = stopped), Explorer-restart recovery, and quick actions for the web dashboard, credentials, model loader, logs, and service start/restart/stop.
+- **Clean uninstall:** Removes AI Core's own services, firewall rule, tray autostart, and Desktop credentials file while leaving pre-existing Ollama installations and all downloaded models untouched.
+
 <details>
 <summary><b>Connecting your own AI Core endpoint (compatible Admin API)</b></summary>
 
@@ -177,6 +202,9 @@ Any custom backend that implements the following JSON endpoints under the chosen
 
 4. Go to **Settings → Voice assistants**, open your assistant, and set **Conversation agent** to *AI Studio*.
 5. Open **AI Studio** from your Home Assistant sidebar to monitor status, tweak settings, chat via **Agent**, or optionally connect an **AI Core** backend.
+
+> [!NOTE]
+> **Don't want to set up a local memory &amp; Ollama backend manually?** The optional Windows installer (**`AI Core Setup.exe`**) is coming soon and will handle the entire PC side automatically — see [AI Core for Windows (Coming Soon)](#ai-core-for-windows-coming-soon).
 
 Every setting can also still be changed under **Settings → Devices &amp; services → AI Studio → Configure**.
 
@@ -655,5 +683,6 @@ The unit suite runs against stubbed Home Assistant modules with mocked LLM calls
 - **Original project:** [@bigbabol1/AI-plugin](https://github.com/bigbabol1/AI-plugin) — full credit for the foundation, voice architecture, benchmarks, Control Center base, and upstream documentation.
 - **Fork enhancements &amp; maintenance:** [@Gremkos/AI-plugin](https://github.com/Gremkos/AI-plugin) — AI Studio unified sidebar UI, persistent multimodal Agent chat, optional AI Core backend bridge, Admin-MCP, Camera Vision, To-Do Jinja2 injector, fast-path timers, and German UI polish.
 - **License:** [PolyForm Noncommercial 1.0.0](LICENSE). Free to use, change, and share for any noncommercial purpose (home use, hobby projects, study, research, charities, schools, or public bodies). Commercial use requires a separate license.
+- **AI Core (Windows companion, coming soon):** Published separately by **Mat7 Media** as a closed-source companion package under its own license terms / EULA. It is **not** part of this repository or covered by the PolyForm license above.
 - **Voice model:** The optional voice-recognition model in [`voice_model/`](voice_model/) is NVIDIA TitaNet-small under the Apache License 2.0 (see [`voice_model/README.md`](voice_model/README.md)).
 - Release history is in [CHANGELOG.md](CHANGELOG.md).
