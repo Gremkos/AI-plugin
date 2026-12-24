@@ -187,7 +187,7 @@ export const aicoreMethods = {
     if (err && !eng) {
       return `<div class="card wide">
         <div class="row wrap" style="justify-content:space-between; margin-bottom:8px;">
-          <h2 style="margin:0; flex:1;">${this._t("Ollama KI-Engine (NSSM-Dienst)", "Ollama AI Engine (NSSM Service)")}</h2>
+          <h2 style="margin:0; flex:1;">${this._t("Ollama KI-Engine (Windows-Dienst)", "Ollama AI Engine (Windows Service)")}</h2>
           <button type="button" class="btn ghost sm" data-act="core-engine-refresh">${this._t("Aktualisieren", "Refresh")}</button>
         </div>
         <div class="notice amber">${esc(err)}</div>
@@ -201,7 +201,7 @@ export const aicoreMethods = {
     if (!eng) {
       return `<div class="card wide">
         <div class="row wrap" style="justify-content:space-between;">
-          <h2 style="margin:0; flex:1;">${this._t("Ollama KI-Engine (NSSM-Dienst)", "Ollama AI Engine (NSSM Service)")}</h2>
+          <h2 style="margin:0; flex:1;">${this._t("Ollama KI-Engine (Windows-Dienst)", "Ollama AI Engine (Windows Service)")}</h2>
           <button type="button" class="btn ghost sm" data-act="core-engine-refresh">${this._t("Aktualisieren", "Refresh")}</button>
         </div>
         <div class="small" style="margin-top:8px;">${this._t("Lade Engine-Parameter von OllamaService…", "Loading OllamaService engine parameters…")}</div>
@@ -230,20 +230,54 @@ export const aicoreMethods = {
     const kv = ["f16", "q8_0", "q4_0"].includes(eng.kv_cache_type)
       ? eng.kv_cache_type
       : "f16";
-    const par = eng.num_parallel ?? 1;
-    const maxM = eng.max_loaded_models ?? 2;
+
+    const parPresets = [
+      [1, this._t("1 (Standard – minimaler VRAM)", "1 (Default – minimal VRAM)")],
+      [2, this._t("2 (Zwei parallele Anfragen)", "2 (Two parallel requests)")],
+      [3, this._t("3 (Drei parallele Anfragen)", "3 (Three parallel requests)")],
+      [4, this._t("4 (Hoher Durchsatz – mehr VRAM)", "4 (High throughput – more VRAM)")],
+      [5, this._t("5 (5 parallele Anfragen)", "5 (5 parallel requests)")],
+      [6, this._t("6 (6 parallele Anfragen)", "6 (6 parallel requests)")],
+      [7, this._t("7 (7 parallele Anfragen)", "7 (7 parallel requests)")],
+      [8, this._t("8 (Maximum – sehr hoher VRAM)", "8 (Maximum – very high VRAM)")],
+    ];
+    const par = Number(eng.num_parallel ?? 1) || 1;
+    if (!parPresets.some(([v]) => v === par)) {
+      parPresets.unshift([par, `${par} (${this._t("Benutzerdefiniert", "Custom")})`]);
+    }
+    const parOpts = parPresets
+      .map(
+        ([v, label]) =>
+          `<option value="${v}" ${v === par ? "selected" : ""}>${esc(label)}</option>`
+      )
+      .join("");
+
+    const maxMPresets = [
+      [1, this._t("1 (Nur Hauptmodell – spart VRAM)", "1 (Primary model only – saves VRAM)")],
+      [2, this._t("2 (Hauptmodell + Embedding)", "2 (Primary model + embedding)")],
+      [3, this._t("3 (Bis zu 3 Modelle gleichzeitig)", "3 (Up to 3 models loaded)")],
+      [4, this._t("4 (Maximum – bis zu 4 Modelle)", "4 (Maximum – up to 4 models)")],
+    ];
+    const maxM = Number(eng.max_loaded_models ?? 2) || 2;
+    if (!maxMPresets.some(([v]) => v === maxM)) {
+      maxMPresets.unshift([maxM, `${maxM} (${this._t("Benutzerdefiniert", "Custom")})`]);
+    }
+    const maxMOpts = maxMPresets
+      .map(
+        ([v, label]) =>
+          `<option value="${v}" ${v === maxM ? "selected" : ""}>${esc(label)}</option>`
+      )
+      .join("");
+
     const preservedKeys = Object.keys(eng.preserved_env || {});
+    const chipTitle = eng.nssm_path ? `${serviceName} · ${eng.nssm_path}` : serviceName;
 
     return `<div class="card wide">
-      <div class="row wrap" style="justify-content:space-between; margin-bottom:6px;">
-        <h2 style="margin:0; flex:1;">${this._t("Ollama KI-Engine (NSSM-Dienst)", "Ollama AI Engine (NSSM Service)")}</h2>
-        <span class="chip ${statusChipCls}">${esc(serviceName)} · ${esc(statusChipText)}</span>
+      <div class="row wrap" style="justify-content:space-between; margin-bottom:10px;">
+        <h2 style="margin:0; flex:1;">${this._t("Ollama KI-Engine (Windows-Dienst)", "Ollama AI Engine (Windows Service)")}</h2>
+        <span class="chip ${statusChipCls}" title="${esc(chipTitle)}">● ${esc(serviceName)} · ${esc(statusChipText)}</span>
         <button type="button" class="btn ghost sm" data-act="core-engine-refresh" ${disRefresh}>${this._t("Aktualisieren", "Refresh")}</button>
       </div>
-      <div class="sub">${this._t(
-        "Schreibt Umgebungsvariablen direkt in AppEnvironmentExtra von OllamaService via nssm.exe. Änderungen greifen erst nach Neustart der Ollama-Engine — AI Core bleibt dabei online.",
-        "Writes environment variables directly to OllamaService AppEnvironmentExtra via nssm.exe. Changes apply after restarting the Ollama engine — AI Core stays online."
-      )}</div>
 
       ${eng.error ? `<div class="notice amber" style="margin-bottom:12px;">${esc(eng.error)}</div>` : ""}
       ${
@@ -254,8 +288,8 @@ export const aicoreMethods = {
             )}</div>`
           : this._coreEngineRestartRequired
             ? `<div class="notice amber" style="margin-bottom:12px;">${this._t(
-                "Engine-Parameter wurden in NSSM gespeichert, sind aber noch nicht aktiv. Starte OllamaService neu, um sie zu übernehmen.",
-                "Engine parameters were saved to NSSM, but are not active yet. Restart OllamaService to apply them."
+                "Engine-Parameter wurden gespeichert, sind aber noch nicht aktiv. Starte OllamaService neu, um sie zu übernehmen.",
+                "Engine parameters were saved, but are not active yet. Restart OllamaService to apply them."
               )}</div>`
             : ""
       }
@@ -264,40 +298,41 @@ export const aicoreMethods = {
         <div class="fg full">
           <div class="trow">
             <div>
-              <div class="tt mono">OLLAMA_FLASH_ATTENTION</div>
-              <div class="td">${this._t("Reduziert VRAM-Bedarf und beschleunigt lange Kontextfenster", "Reduces VRAM usage and accelerates long context windows")}</div>
+              <div class="tt">${this._t("Flash Attention", "Flash Attention")} <span class="mono" style="opacity:.75; font-size:.92em;">(OLLAMA_FLASH_ATTENTION)</span></div>
+              <div class="td">${this._t(
+                "Beschleunigt lange Kontexte & reduziert den VRAM-Verbrauch des KV-Caches",
+                "Accelerates long contexts & reduces KV cache VRAM usage"
+              )}</div>
             </div>
             <label class="switch"><input id="ce-flash_attention" type="checkbox" ${fa ? "checked" : ""} ${disInputs}><i></i></label>
           </div>
         </div>
 
         <div class="fg">
-          <label class="mono">OLLAMA_KV_CACHE_TYPE</label>
+          <label><span>${this._t("KV-Cache Quantisierung", "KV Cache Quantization")} <span class="mono" style="opacity:.75;">(OLLAMA_KV_CACHE_TYPE)</span></span></label>
           <select id="ce-kv_cache_type" class="mono" ${disInputs}>
-            <option value="f16" ${kv === "f16" ? "selected" : ""}>f16 (${this._t("Standard · höchste Präzision", "Default · highest precision")})</option>
-            <option value="q8_0" ${kv === "q8_0" ? "selected" : ""}>q8_0 (${this._t("kompakt · ~50% KV-VRAM", "compact · ~50% KV VRAM")})</option>
-            <option value="q4_0" ${kv === "q4_0" ? "selected" : ""}>q4_0 (${this._t("minimal · stark komprimiert", "minimal · heavily compressed")})</option>
+            <option value="f16" ${kv === "f16" ? "selected" : ""}>f16 (${this._t("Standard – höchste Präzision", "Default – highest precision")})</option>
+            <option value="q8_0" ${kv === "q8_0" ? "selected" : ""}>q8_0 (${this._t("Halber KV-VRAM – minimaler Qualitätsverlust", "Half KV VRAM – minimal quality loss")})</option>
+            <option value="q4_0" ${kv === "q4_0" ? "selected" : ""}>q4_0 (${this._t("Minimaler KV-VRAM – spürbare Kompression", "Minimal KV VRAM – heavy compression")})</option>
           </select>
         </div>
 
         <div class="fg">
-          <label class="mono">OLLAMA_NUM_PARALLEL (1–8)</label>
-          <input id="ce-num_parallel" type="number" min="1" max="8" step="1" value="${esc(par)}" ${disInputs}>
+          <label><span>${this._t("Parallele Slots", "Parallel Slots")} <span class="mono" style="opacity:.75;">(OLLAMA_NUM_PARALLEL)</span></span></label>
+          <select id="ce-num_parallel" class="mono" ${disInputs}>${parOpts}</select>
         </div>
 
         <div class="fg">
-          <label class="mono">OLLAMA_MAX_LOADED_MODELS (1–4)</label>
-          <input id="ce-max_loaded_models" type="number" min="1" max="4" step="1" value="${esc(maxM)}" ${disInputs}>
+          <label><span>${this._t("Max. geladene Modelle", "Max Loaded Models")} <span class="mono" style="opacity:.75;">(OLLAMA_MAX_LOADED_MODELS)</span></span></label>
+          <select id="ce-max_loaded_models" class="mono" ${disInputs}>${maxMOpts}</select>
         </div>
 
-        ${
-          eng.nssm_path
-            ? `<div class="fg">
-                <label>${this._t("NSSM-Pfad", "NSSM path")}</label>
-                <input class="mono" value="${esc(eng.nssm_path)}" disabled>
-              </div>`
-            : ""
-        }
+        <div class="fg" style="justify-content:flex-end;">
+          <div class="small" style="padding-bottom:6px; line-height:1.45;">${this._t(
+            "Wird in OllamaService gespeichert. Änderungen greifen nach einem Ollama-Neustart (AI Core läuft dabei unterbrechungsfrei weiter).",
+            "Saved to OllamaService. Changes apply after an Ollama restart (AI Core keeps running uninterrupted)."
+          )}</div>
+        </div>
       </div>
 
       ${
@@ -339,6 +374,59 @@ export const aicoreMethods = {
       })
       .join("");
 
+    const ctxPresets = [
+      [4096, this._t("4k (4.096 Tokens)", "4k (4,096 tokens)")],
+      [8192, this._t("8k (8.192 Tokens)", "8k (8,192 tokens)")],
+      [16384, this._t("16k (16.384 Tokens)", "16k (16,384 tokens)")],
+      [24576, this._t("24k (24.576 Tokens)", "24k (24,576 tokens)")],
+      [32768, this._t("32k (32.768 Tokens)", "32k (32,768 tokens)")],
+      [49152, this._t("48k (49.152 Tokens)", "48k (49,152 tokens)")],
+      [65536, this._t("64k (65.536 Tokens)", "64k (65,536 tokens)")],
+      [131072, this._t("128k (131.072 Tokens)", "128k (131,072 tokens)")],
+      [262144, this._t("256k (262.144 Tokens)", "256k (262,144 tokens)")],
+    ];
+    const curCtx = Number(c.ollama_num_ctx) || 16384;
+    if (!ctxPresets.some(([v]) => v === curCtx)) {
+      ctxPresets.push([
+        curCtx,
+        this._t(`${curCtx} Tokens (Benutzerdefiniert)`, `${curCtx} tokens (Custom)`),
+      ]);
+      ctxPresets.sort((a, b) => a[0] - b[0]);
+    }
+    const ctxOpts = ctxPresets
+      .map(
+        ([v, label]) =>
+          `<option value="${v}" ${v === curCtx ? "selected" : ""}>${esc(label)}</option>`
+      )
+      .join("");
+
+    const keepAlivePresets = [
+      ["-1", this._t("-1 (Dauerhaft im VRAM)", "-1 (Keep forever in VRAM)")],
+      ["0", this._t("0 (Sofort nach Antwort entladen)", "0 (Unload immediately after reply)")],
+      ["5m", this._t("5m (5 Minuten halten)", "5m (Keep for 5 minutes)")],
+      ["10m", this._t("10m (10 Minuten halten)", "10m (Keep for 10 minutes)")],
+      ["15m", this._t("15m (15 Minuten halten)", "15m (Keep for 15 minutes)")],
+      ["30m", this._t("30m (30 Minuten halten)", "30m (Keep for 30 minutes)")],
+      ["1h", this._t("1h (1 Stunde halten)", "1h (Keep for 1 hour)")],
+      ["2h", this._t("2h (2 Stunden halten)", "2h (Keep for 2 hours)")],
+    ];
+    const curKeepAlive =
+      c.ollama_keep_alive != null && String(c.ollama_keep_alive).trim() !== ""
+        ? String(c.ollama_keep_alive).trim()
+        : "-1";
+    if (!keepAlivePresets.some(([v]) => v === curKeepAlive)) {
+      keepAlivePresets.unshift([
+        curKeepAlive,
+        `${curKeepAlive} (${this._t("Benutzerdefiniert", "Custom")})`,
+      ]);
+    }
+    const keepAliveOpts = keepAlivePresets
+      .map(
+        ([v, label]) =>
+          `<option value="${esc(v)}" ${v === curKeepAlive ? "selected" : ""}>${esc(label)}</option>`
+      )
+      .join("");
+
     const toolGroupsText = (c.tool_groups || [])
       .map((g) => {
         if (typeof g === "string") return g;
@@ -363,26 +451,28 @@ export const aicoreMethods = {
                 <button type="button" class="btn ghost sm" data-act="core-models-refresh" title="${this._t("Ollama-Modelle neu einlesen", "Refresh Ollama models")}">↻</button>
               </div>
             </div>
+            <div class="fg">
+              <label><span>${this._t("Kontext-Fenster (num_ctx)", "Context Window (num_ctx)")}</span></label>
+              <select id="cc-ollama_num_ctx" class="mono">${ctxOpts}</select>
+            </div>
+            <div class="fg">
+              <label><span>${this._t("VRAM Keep-Alive", "VRAM Keep-Alive")}</span></label>
+              <select id="cc-ollama_keep_alive" class="mono">${keepAliveOpts}</select>
+            </div>
             <div class="fg full">
               <label>
                 <span>${this._t("Embedding-Modell", "Embedding model")}</span>
                 <span style="color:var(--amber); font-weight:400;"><input id="cc-unlock-embed" type="checkbox" style="width:auto; margin-right:4px;">${this._t("Entsperren", "Unlock")}</span>
               </label>
               <input id="cc-embed_model" class="mono" value="${esc(c.embed_model)}" disabled>
-            </div>
-            <div class="fg">
-              <label>${this._t("Keep-Alive (VRAM-Haltezeit)", "Keep-Alive (VRAM duration)")}</label>
-              <input id="cc-ollama_keep_alive" class="mono" placeholder="-1, 0, 5m, 30m" value="${esc(c.ollama_keep_alive ?? "-1")}">
-              <div class="small">${this._t("-1 = dauerhaft · 0 = sofort entladen · z. B. 5m", "-1 = forever · 0 = unload immediately · e.g. 5m")}</div>
-            </div>
-            <div class="fg">
-              <label>${this._t("Kontextfenster (num_ctx)", "Context window (num_ctx)")}</label>
-              <input id="cc-ollama_num_ctx" type="number" min="512" step="512" placeholder="16384" value="${esc(c.ollama_num_ctx ?? "")}">
-              <div class="small">${this._t("Live aktiv beim nächsten Laden / Request", "Applies live on next load / request")}</div>
+              <div class="small">${this._t(
+                "Achtung: Ein Wechsel ändert die Vektordimensionen der bestehenden ChromaDB!",
+                "Warning: Changing this alters the vector dimensions of the existing ChromaDB!"
+              )}</div>
             </div>
             <div class="fg full">
               <div class="trow">
-                <div><div class="tt">${this._t("VRAM-Warmup beim Start", "VRAM warmup on start")}</div><div class="td">${this._t("Lädt das Hauptmodell beim Start direkt in die GPU", "Pre-loads the primary model into GPU VRAM at startup")}</div></div>
+                <div><div class="tt">${this._t("VRAM-Warmup beim Start", "VRAM warmup on start")}</div><div class="td">${this._t("Lädt das Hauptmodell beim Serverstart direkt in die GPU", "Pre-loads the primary model into GPU VRAM at server startup")}</div></div>
                 <label class="switch"><input id="cc-warmup_on_start" type="checkbox" ${c.warmup_on_start ? "checked" : ""}><i></i></label>
               </div>
             </div>
