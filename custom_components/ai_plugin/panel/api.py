@@ -1710,6 +1710,49 @@ async def ws_core_ollama_unload(hass, connection, msg):
         connection.send_result(msg["id"], data)
 
 
+@websocket_api.websocket_command({vol.Required("type"): "ai_plugin/core/ollama/engine", **_ENTRY})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_core_ollama_engine(hass, connection, msg):
+    data = await _proxy_core(hass, connection, msg, "GET", "/ollama/engine", timeout_s=12.0)
+    if data is not None:
+        connection.send_result(msg["id"], data)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "ai_plugin/core/ollama/engine/save",
+        vol.Required("patch"): dict,
+        **_ENTRY,
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_core_ollama_engine_save(hass, connection, msg):
+    data = await _proxy_core(
+        hass,
+        connection,
+        msg,
+        "PATCH",
+        "/ollama/engine",
+        json_body=msg["patch"],
+        timeout_s=90.0,
+    )
+    if data is not None:
+        connection.send_result(msg["id"], data)
+
+
+@websocket_api.websocket_command({vol.Required("type"): "ai_plugin/core/ollama/restart", **_ENTRY})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_core_ollama_restart(hass, connection, msg):
+    data = await _proxy_core(
+        hass, connection, msg, "POST", "/ollama/restart", timeout_s=90.0
+    )
+    if data is not None:
+        connection.send_result(msg["id"], data)
+
+
 @websocket_api.websocket_command(
     {
         vol.Required("type"): "ai_plugin/core/action",
@@ -1943,7 +1986,10 @@ async def ws_core_debug_prompts(hass, connection, msg):
 
 
 @websocket_api.websocket_command(
-    {vol.Required("type"): "ai_plugin/core/debug/prompts/clear", **_ENTRY}
+    {
+        vol.Required("type"): "ai_plugin/core/debug/prompts/clear",
+        **_ENTRY,
+    }
 )
 @websocket_api.require_admin
 @websocket_api.async_response
@@ -2011,6 +2057,9 @@ _COMMANDS = (
     ws_core_ollama_models,
     ws_core_ollama_load,
     ws_core_ollama_unload,
+    ws_core_ollama_engine,
+    ws_core_ollama_engine_save,
+    ws_core_ollama_restart,
     ws_core_action,
     ws_core_mem_buffer,
     ws_core_mem_buffer_delete,

@@ -35,6 +35,7 @@ export const aicoreMethods = {
 
     const d = cs.data || {};
     const ol = d.ollama || {};
+    const olRestarting = Boolean(ol.restarting);
     const mem = d.memory || {};
     const act = d.activity || {};
     const inf = d.last_inference || {};
@@ -55,17 +56,31 @@ export const aicoreMethods = {
     return `<div class="card">
       <h2>AI Core · Live</h2>
       <div class="linkhead">
-        <span class="dot ${d.worker?.status === "busy" ? "warn" : "ok"}"></span>
-        <b>${esc(d.worker?.status === "busy" ? d.worker.task || this._t("Arbeitet", "Busy") : this._t("Bereit", "Ready"))}</b>
+        <span class="dot ${olRestarting || d.worker?.status === "busy" ? "warn" : "ok"}"></span>
+        <b>${esc(
+          olRestarting
+            ? this._t("Ollama startet neu…", "Ollama restarting…")
+            : d.worker?.status === "busy"
+              ? d.worker.task || this._t("Arbeitet", "Busy")
+              : this._t("Bereit", "Ready")
+        )}</b>
         <span class="small">Uptime ${fmtDur(d.uptime_seconds)}</span>
         <div class="hspace"></div>
-        <button class="btn sm" data-act="core-load">${this._t("VRAM Laden", "Load VRAM")}</button>
-        <button class="btn ghost sm" data-act="core-unload">${this._t("Entladen", "Unload")}</button>
+        <button class="btn sm" data-act="core-load" ${olRestarting ? "disabled" : ""}>${this._t("VRAM Laden", "Load VRAM")}</button>
+        <button class="btn ghost sm" data-act="core-unload" ${olRestarting ? "disabled" : ""}>${this._t("Entladen", "Unload")}</button>
       </div>
 
       <dl class="kv" style="margin:8px 0 12px;">
         <dt>Ollama VRAM</dt>
-        <dd>${ol.reachable ? (loaded.length ? `${fmtBytes(ol.vram_used_bytes)} (${loaded.map((m) => m.name).join(", ")})` : this._t("Kalt (0 MB VRAM)", "Cold (0 MB VRAM)")) : "Ollama offline"}</dd>
+        <dd>${
+          olRestarting
+            ? this._t("Startet über NSSM neu…", "Restarting via NSSM…")
+            : ol.reachable
+              ? loaded.length
+                ? `${fmtBytes(ol.vram_used_bytes)} (${loaded.map((m) => m.name).join(", ")})`
+                : this._t("Kalt (0 MB VRAM)", "Cold (0 MB VRAM)")
+              : "Ollama offline"
+        }</dd>
         <dt>${this._t("Gedächtnis", "Memory")}</dt>
         <dd>${mem.diary_entries || 0} ${this._t("Tagebücher", "diary")} · ${mem.graph_facts || 0} ${this._t("Graph-Fakten", "graph facts")} · ${mem.buffer_total || 0} Buffer</dd>
         <dt>${this._t("Nachtwächter", "Archiver")}</dt><dd>${esc(countdownText)}</dd>
@@ -162,6 +177,143 @@ export const aicoreMethods = {
     return `<div class="cols">${connCard}</div>${subnav}${body}`;
   },
 
+  _renderOllamaEngineCard() {
+    const eng = this._coreEngine;
+    const err = this._coreEngineError;
+    const restarting = Boolean(
+      eng?.restarting || this._coreStatus?.data?.ollama?.restarting
+    );
+
+    if (err && !eng) {
+      return `<div class="card wide">
+        <div class="row wrap" style="justify-content:space-between; margin-bottom:8px;">
+          <h2 style="margin:0; flex:1;">${this._t("Ollama KI-Engine (NSSM-Dienst)", "Ollama AI Engine (NSSM Service)")}</h2>
+          <button type="button" class="btn ghost sm" data-act="core-engine-refresh">${this._t("Aktualisieren", "Refresh")}</button>
+        </div>
+        <div class="notice amber">${esc(err)}</div>
+        <div class="small" style="margin-top:8px;">${this._t(
+          "Hinweis: Prüfe, ob auf AI Core die Endpunkte GET/PATCH /api/admin/v1/ollama/engine und POST /api/admin/v1/ollama/restart aktiv sind.",
+          "Note: Verify that GET/PATCH /api/admin/v1/ollama/engine and POST /api/admin/v1/ollama/restart are active on AI Core."
+        )}</div>
+      </div>`;
+    }
+
+    if (!eng) {
+      return `<div class="card wide">
+        <div class="row wrap" style="justify-content:space-between;">
+          <h2 style="margin:0; flex:1;">${this._t("Ollama KI-Engine (NSSM-Dienst)", "Ollama AI Engine (NSSM Service)")}</h2>
+          <button type="button" class="btn ghost sm" data-act="core-engine-refresh">${this._t("Aktualisieren", "Refresh")}</button>
+        </div>
+        <div class="small" style="margin-top:8px;">${this._t("Lade Engine-Parameter von OllamaService…", "Loading OllamaService engine parameters…")}</div>
+      </div>`;
+    }
+
+    const serviceName = eng.service_name || "OllamaService";
+    const serviceStatus = String(eng.service_status || "unknown");
+    const statusUpper = serviceStatus.toUpperCase();
+    const canEdit = Boolean(eng.supported) && serviceStatus !== "not_installed";
+    const disInputs = !canEdit || restarting || this._coreEngineBusy ? "disabled" : "";
+    const disRefresh = this._coreEngineBusy ? "disabled" : "";
+
+    const statusChipCls = restarting
+      ? "a"
+      : statusUpper === "SERVICE_RUNNING"
+        ? "g"
+        : statusUpper === "NOT_INSTALLED" || statusUpper === "SERVICE_STOPPED"
+          ? "r"
+          : "a";
+    const statusChipText = restarting
+      ? this._t("Startet neu…", "Restarting…")
+      : serviceStatus;
+
+    const fa = eng.flash_attention !== false;
+    const kv = ["f16", "q8_0", "q4_0"].includes(eng.kv_cache_type)
+      ? eng.kv_cache_type
+      : "f16";
+    const par = eng.num_parallel ?? 1;
+    const maxM = eng.max_loaded_models ?? 2;
+    const preservedKeys = Object.keys(eng.preserved_env || {});
+
+    return `<div class="card wide">
+      <div class="row wrap" style="justify-content:space-between; margin-bottom:6px;">
+        <h2 style="margin:0; flex:1;">${this._t("Ollama KI-Engine (NSSM-Dienst)", "Ollama AI Engine (NSSM Service)")}</h2>
+        <span class="chip ${statusChipCls}">${esc(serviceName)} · ${esc(statusChipText)}</span>
+        <button type="button" class="btn ghost sm" data-act="core-engine-refresh" ${disRefresh}>${this._t("Aktualisieren", "Refresh")}</button>
+      </div>
+      <div class="sub">${this._t(
+        "Schreibt Umgebungsvariablen direkt in AppEnvironmentExtra von OllamaService via nssm.exe. Änderungen greifen erst nach Neustart der Ollama-Engine — AI Core bleibt dabei online.",
+        "Writes environment variables directly to OllamaService AppEnvironmentExtra via nssm.exe. Changes apply after restarting the Ollama engine — AI Core stays online."
+      )}</div>
+
+      ${eng.error ? `<div class="notice amber" style="margin-bottom:12px;">${esc(eng.error)}</div>` : ""}
+      ${
+        restarting
+          ? `<div class="notice cyan" style="margin-bottom:12px;">${this._t(
+              "OllamaService wird im Hintergrund neu gestartet. AI Core bleibt erreichbar — Status wird automatisch geprüft.",
+              "OllamaService is restarting in the background. AI Core remains online — polling status automatically."
+            )}</div>`
+          : this._coreEngineRestartRequired
+            ? `<div class="notice amber" style="margin-bottom:12px;">${this._t(
+                "Engine-Parameter wurden in NSSM gespeichert, sind aber noch nicht aktiv. Starte OllamaService neu, um sie zu übernehmen.",
+                "Engine parameters were saved to NSSM, but are not active yet. Restart OllamaService to apply them."
+              )}</div>`
+            : ""
+      }
+
+      <div class="form-grid">
+        <div class="fg full">
+          <div class="trow">
+            <div>
+              <div class="tt mono">OLLAMA_FLASH_ATTENTION</div>
+              <div class="td">${this._t("Reduziert VRAM-Bedarf und beschleunigt lange Kontextfenster", "Reduces VRAM usage and accelerates long context windows")}</div>
+            </div>
+            <label class="switch"><input id="ce-flash_attention" type="checkbox" ${fa ? "checked" : ""} ${disInputs}><i></i></label>
+          </div>
+        </div>
+
+        <div class="fg">
+          <label class="mono">OLLAMA_KV_CACHE_TYPE</label>
+          <select id="ce-kv_cache_type" class="mono" ${disInputs}>
+            <option value="f16" ${kv === "f16" ? "selected" : ""}>f16 (${this._t("Standard · höchste Präzision", "Default · highest precision")})</option>
+            <option value="q8_0" ${kv === "q8_0" ? "selected" : ""}>q8_0 (${this._t("kompakt · ~50% KV-VRAM", "compact · ~50% KV VRAM")})</option>
+            <option value="q4_0" ${kv === "q4_0" ? "selected" : ""}>q4_0 (${this._t("minimal · stark komprimiert", "minimal · heavily compressed")})</option>
+          </select>
+        </div>
+
+        <div class="fg">
+          <label class="mono">OLLAMA_NUM_PARALLEL (1–8)</label>
+          <input id="ce-num_parallel" type="number" min="1" max="8" step="1" value="${esc(par)}" ${disInputs}>
+        </div>
+
+        <div class="fg">
+          <label class="mono">OLLAMA_MAX_LOADED_MODELS (1–4)</label>
+          <input id="ce-max_loaded_models" type="number" min="1" max="4" step="1" value="${esc(maxM)}" ${disInputs}>
+        </div>
+
+        ${
+          eng.nssm_path
+            ? `<div class="fg">
+                <label>${this._t("NSSM-Pfad", "NSSM path")}</label>
+                <input class="mono" value="${esc(eng.nssm_path)}" disabled>
+              </div>`
+            : ""
+        }
+      </div>
+
+      ${
+        preservedKeys.length
+          ? `<div class="small" style="margin-top:10px;">${this._t("Beibehaltene Env-Keys:", "Preserved env keys:")} <span class="mono">${esc(preservedKeys.join(", "))}</span></div>`
+          : ""
+      }
+
+      <div class="row wrap" style="justify-content:flex-end; margin-top:14px;">
+        <button type="button" class="btn danger sm" data-act="core-ollama-restart" ${disInputs}>${this._t("Ollama neu starten", "Restart Ollama")}</button>
+        <button type="button" class="btn ghost sm" data-act="core-engine-save" ${disInputs}>${this._t("Nur speichern", "Save only")}</button>
+        <button type="button" class="btn mag sm" data-act="core-engine-save" data-restart="1" ${disInputs}>${this._t("Speichern & Neustart", "Save & Restart")}</button>
+      </div>
+    </div>`;
+  },
+
   _viewAICoreConfig() {
     const c = this._coreConfig;
     if (!c) return `<div class="loading">${this._t("Lade Konfiguration…", "Loading configuration…")}</div>`;
@@ -218,6 +370,16 @@ export const aicoreMethods = {
               </label>
               <input id="cc-embed_model" class="mono" value="${esc(c.embed_model)}" disabled>
             </div>
+            <div class="fg">
+              <label>${this._t("Keep-Alive (VRAM-Haltezeit)", "Keep-Alive (VRAM duration)")}</label>
+              <input id="cc-ollama_keep_alive" class="mono" placeholder="-1, 0, 5m, 30m" value="${esc(c.ollama_keep_alive ?? "-1")}">
+              <div class="small">${this._t("-1 = dauerhaft · 0 = sofort entladen · z. B. 5m", "-1 = forever · 0 = unload immediately · e.g. 5m")}</div>
+            </div>
+            <div class="fg">
+              <label>${this._t("Kontextfenster (num_ctx)", "Context window (num_ctx)")}</label>
+              <input id="cc-ollama_num_ctx" type="number" min="512" step="512" placeholder="16384" value="${esc(c.ollama_num_ctx ?? "")}">
+              <div class="small">${this._t("Live aktiv beim nächsten Laden / Request", "Applies live on next load / request")}</div>
+            </div>
             <div class="fg full">
               <div class="trow">
                 <div><div class="tt">${this._t("VRAM-Warmup beim Start", "VRAM warmup on start")}</div><div class="td">${this._t("Lädt das Hauptmodell beim Start direkt in die GPU", "Pre-loads the primary model into GPU VRAM at startup")}</div></div>
@@ -246,6 +408,8 @@ export const aicoreMethods = {
             <div class="fg full"><label>Home Assistant URL</label><input id="cc-ha_url" class="mono" value="${esc(c.ha_url)}"></div>
           </div>
         </div>
+
+        ${this._renderOllamaEngineCard()}
 
         <div class="card">
           <h2>${this._t("Gedächtnis & Hybrid-Suche", "Memory & Hybrid Search")}</h2>

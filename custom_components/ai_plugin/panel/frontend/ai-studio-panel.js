@@ -47,6 +47,11 @@ class AIStudioPanel extends HTMLElement {
     this._corePromptIdx = 0;
     this._corePromptError = null;
     this._coreModels = [];
+    this._coreEngine = null;
+    this._coreEngineError = null;
+    this._coreEngineRestartRequired = false;
+    this._coreEngineBusy = false;
+    this._coreEngineWasRestarting = false;
     this._coreManifest = null;
     this._coreTestResult = null;
     this._rotatedKey = null;
@@ -331,6 +336,18 @@ class AIStudioPanel extends HTMLElement {
           })
           .catch(() => {})
       );
+      jobs.push(
+        this._ws("ai_plugin/core/ollama/engine")
+          .then((r) => {
+            this._coreEngine = r;
+            this._coreEngineError = null;
+            this._coreEngineWasRestarting = Boolean(r?.restarting);
+          })
+          .catch((e) => {
+            this._coreEngine = null;
+            this._coreEngineError = e.message || String(e);
+          })
+      );
     }
     if (this._coreSub === "security") {
       jobs.push(
@@ -447,6 +464,42 @@ class AIStudioPanel extends HTMLElement {
       await Promise.all([this._loadStatus(), this._loadCoreStatus()]);
       this._renderMain();
       this._renderHeaderStatus();
+    } else if (
+      this._tab === "aicore" &&
+      this._coreSub === "config" &&
+      this._coreEnabled() &&
+      (this._coreEngine?.restarting || this._coreStatus?.data?.ollama?.restarting || this._coreEngineWasRestarting)
+    ) {
+      try {
+        const [st, eng] = await Promise.all([
+          this._ws("ai_plugin/core/status"),
+          this._ws("ai_plugin/core/ollama/engine"),
+        ]);
+        this._coreStatus = st;
+        this._coreEngine = eng;
+        this._coreEngineError = null;
+        const stillRestarting = Boolean(eng?.restarting || st?.data?.ollama?.restarting);
+        if (this._coreEngineWasRestarting && !stillRestarting) {
+          this._coreEngineWasRestarting = false;
+          this._coreEngineRestartRequired = false;
+          this._toast(
+            st?.data?.ollama?.reachable
+              ? this._t("Ollama KI-Engine ist nach dem Neustart wieder bereit!", "Ollama AI engine is back online after restart!")
+              : this._t("Ollama-Neustart beendet — bitte Status prüfen.", "Ollama restart finished — please check status."),
+            !st?.data?.ollama?.reachable
+          );
+          try {
+            const mr = await this._ws("ai_plugin/core/ollama/models");
+            this._coreModels = mr.installed || [];
+          } catch (_e) {
+            /* ignore */
+          }
+        }
+        this._renderHeaderStatus();
+        this._renderMain();
+      } catch (_e) {
+        /* ignore transient poll error */
+      }
     } else if (this._tab === "aicore" && this._coreSub === "logs" && this._coreEnabled()) {
       try {
         const r = await this._ws("ai_plugin/core/logs", { limit: 180 });
@@ -580,8 +633,13 @@ class AIStudioPanel extends HTMLElement {
         cel.innerHTML = `<span class="dot"></span>${this._t("Core Aus", "Core Off")}`;
       } else if (this._coreStatus?.online) {
         const ol = this._coreStatus.data?.ollama;
-        const label = ol?.active_model_loaded ? "Core · VRAM" : "Core · Online";
-        cel.innerHTML = `<span class="dot cyan"></span>${label}`;
+        const restarting = Boolean(ol?.restarting || this._coreEngine?.restarting);
+        const label = restarting
+          ? this._t("Core · Neustart", "Core · Restart")
+          : ol?.active_model_loaded
+            ? "Core · VRAM"
+            : "Core · Online";
+        cel.innerHTML = `<span class="dot ${restarting ? "warn" : "cyan"}"></span>${label}`;
       } else {
         cel.innerHTML = `<span class="dot warn"></span>${this._t("Core Schläft", "Core Sleeping")}`;
       }
@@ -775,6 +833,11 @@ class AIStudioPanel extends HTMLElement {
       this._mcpEdit = null;
       this._voice = this._memory = this._mcp = null;
       this._coreMemData = null;
+      this._coreEngine = null;
+      this._coreEngineError = null;
+      this._coreEngineRestartRequired = false;
+      this._coreEngineBusy = false;
+      this._coreEngineWasRestarting = false;
       this._loadAll();
       return;
     }
@@ -1060,6 +1123,110 @@ class AIStudioPanel extends HTMLElement {
       } catch (err) {
         this._toast(err.message || String(err), true);
       }
+    } else if (act === "core-engine-refresh") {
+      try {
+        const r = await this._ws("ai_plugin/core/ollama/engine");
+        this._coreEngine = r;
+        this._coreEngineError = null;
+        this._coreEngineWasRestarting = Boolean(r?.restarting);
+        this._toast(this._t("Ollama-Engine-Status aktualisiert.", "Ollama engine status refreshed."));
+      } catch (err) {
+        this._coreEngineError = err.message || String(err);
+        this._toast(this._coreEngineError, true);
+      }
+      this._renderMain();
+    } else if (act === "core-engine-save") {
+      const g = (id) => this.shadowRoot.getElementById(`ce-${id}`);
+      const doRestart = t.dataset.restart === "1";
+      const faEl = g("flash_attention");
+      const kvEl = g("kv_cache_type");
+      const parEl = g("num_parallel");
+      const maxEl = g("max_loaded_models");
+      if (!faEl || !kvEl || !parEl || !maxEl) return;
+
+      const kv_cache_type = kvEl.value;
+      const num_parallel = parseInt(parEl.value, 10);
+      const max_loaded_models = parseInt(maxEl.value, 10);
+      if (Number.isNaN(num_parallel) || num_parallel < 1 || num_parallel > 8) {
+        this._toast(this._t("Parallele Anfragen müssen zwischen 1 und 8 liegen.", "Parallel requests must be between 1 and 8."), true);
+        return;
+      }
+      if (Number.isNaN(max_loaded_models) || max_loaded_models < 1 || max_loaded_models > 4) {
+        this._toast(this._t("Max. geladene Modelle müssen zwischen 1 und 4 liegen.", "Max loaded models must be between 1 and 4."), true);
+        return;
+      }
+
+      if (doRestart) {
+        const ok = await this._confirm(
+          this._t("Engine speichern & Ollama neu starten?", "Save engine & restart Ollama?"),
+          this._t(
+            "Die NSSM-Parameter von OllamaService werden aktualisiert und Ollama wird im Hintergrund neu gestartet. AI Core bleibt dabei online.",
+            "OllamaService NSSM variables will be updated and Ollama restarts in the background. AI Core stays online."
+          ),
+          this._t("Speichern & Neustart", "Save & Restart"),
+          true
+        );
+        if (!ok) return;
+      }
+
+      this._coreEngineBusy = true;
+      this._renderMain();
+      try {
+        const r = await this._ws("ai_plugin/core/ollama/engine/save", {
+          patch: {
+            flash_attention: faEl.checked,
+            kv_cache_type,
+            num_parallel,
+            max_loaded_models,
+            restart: doRestart,
+          },
+        });
+        this._coreEngine = r.engine || this._coreEngine;
+        this._coreEngineError = null;
+        this._coreEngineRestartRequired = Boolean(r.restart_required);
+        this._coreEngineWasRestarting = Boolean(doRestart || r.engine?.restarting);
+        this._toast(
+          doRestart
+            ? this._t("Engine-Werte gespeichert — OllamaService startet im Hintergrund neu…", "Engine settings saved — OllamaService is restarting in background…")
+            : this._t("Engine-Parameter gespeichert (Ollama-Neustart nötig).", "Engine parameters saved (Ollama restart required).")
+        );
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      } finally {
+        this._coreEngineBusy = false;
+        this._renderHeaderStatus();
+        this._renderMain();
+      }
+    } else if (act === "core-ollama-restart") {
+      const ok = await this._confirm(
+        this._t("Ollama-Dienst neu starten?", "Restart Ollama service?"),
+        this._t(
+          "Startet OllamaService über NSSM im Hintergrund neu (AI Core bleibt online). Laufende Inferenzen werden kurz unterbrochen.",
+          "Restarts OllamaService via NSSM in the background (AI Core stays online). Running inferences will be briefly interrupted."
+        ),
+        this._t("Neu starten", "Restart now"),
+        true
+      );
+      if (!ok) return;
+
+      this._coreEngineBusy = true;
+      this._renderMain();
+      try {
+        const r = await this._ws("ai_plugin/core/ollama/restart");
+        this._coreEngineWasRestarting = Boolean(r?.restarting);
+        if (this._coreEngine) this._coreEngine.restarting = Boolean(r?.restarting);
+        this._toast(
+          r?.status === "already_restarting"
+            ? this._t("Ollama-Neustart läuft bereits…", "Ollama restart is already in progress…")
+            : this._t("OllamaService startet im Hintergrund neu…", "OllamaService is restarting in background…")
+        );
+      } catch (err) {
+        this._toast(err.message || String(err), true);
+      } finally {
+        this._coreEngineBusy = false;
+        this._renderHeaderStatus();
+        this._renderMain();
+      }
     } else if (act === "core-action") {
       const action = t.dataset.action;
       if (action === "archive-now") this._toast(this._t("Starte Tagebuch-Archivar…", "Starting diary archiver…"));
@@ -1150,6 +1317,16 @@ class AIStudioPanel extends HTMLElement {
         kuzu_path: g("kuzu_path").value.trim(),
         db_name: g("db_name").value.trim(),
       };
+      if (g("ollama_keep_alive")) {
+        const ka = g("ollama_keep_alive").value.trim();
+        patch.ollama_keep_alive = ka || "-1";
+      }
+      if (g("ollama_num_ctx")) {
+        const ctx = parseInt(g("ollama_num_ctx").value, 10);
+        if (!Number.isNaN(ctx) && ctx > 0) {
+          patch.ollama_num_ctx = ctx;
+        }
+      }
       if (g("unlock-embed")?.checked) {
         patch.embed_model = g("embed_model").value.trim();
       }
