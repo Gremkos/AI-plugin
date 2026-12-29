@@ -258,6 +258,8 @@ def async_setup_timer_entities(hass: HomeAssistant) -> Callable[[], None]:
     if not getattr(hass, "is_running", True):
         @callback
         def _on_started(_event: Any) -> None:
+            nonlocal unsub_started
+            unsub_started = None
             sync_timer_states(hass)
 
         unsub_started = hass.bus.async_listen_once(
@@ -266,9 +268,12 @@ def async_setup_timer_entities(hass: HomeAssistant) -> Callable[[], None]:
 
     @callback
     def _cleanup() -> None:
+        nonlocal unsub_started
         if unsub_started is not None:
+            unsub = unsub_started
+            unsub_started = None
             try:
-                unsub_started()
+                unsub()
             except Exception:  # noqa: BLE001
                 pass
         domain_data = hass.data.get(DOMAIN, {})
