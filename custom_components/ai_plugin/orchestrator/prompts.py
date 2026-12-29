@@ -364,16 +364,12 @@ def _speaker_block(
         else ""
     )
     if signed_in and not speaker and not checked:
-        if ai_core and not memory:
-            return f"[SPEAKER]\n{room_note.strip()}" if room_note else ""
         return (
             "[SPEAKER]\n"
             f"The person speaking now is signed in on this device as {signed_in}. "
             f"Treat them as {signed_in}.{room_note}"
         )
     if speaker:
-        if ai_core and not memory:
-            return f"[SPEAKER]\n{room_note.strip()}" if room_note else ""
         return (
             "[SPEAKER]\n"
             f"The person speaking now was recognised by voice as {speaker}. "
