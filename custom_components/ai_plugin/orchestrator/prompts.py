@@ -9,12 +9,16 @@ import re
 from homeassistant.helpers.template import Template
 
 from ..const import (
+    CONF_AI_CORE_ENABLED,
+    CONF_CAMERA_VISION_ENABLED,
     CONF_MEMORY_ENABLED,
     CONF_SYSTEM_PROMPT,
     CONF_TOOL_ALARMS,
     CONF_TOOL_BROADCAST,
     CONF_TOOL_MESSAGES,
     CONF_TOOL_TIMERS,
+    DEFAULT_AI_CORE_ENABLED,
+    DEFAULT_CAMERA_VISION_ENABLED,
     DEFAULT_MEMORY_ENABLED,
     FEATURE_TOOLS,
     SYSTEM_PROMPT_DEFAULT,
@@ -30,6 +34,13 @@ MEMORY_OFF_RULE = (
     "- Nothing is saved between conversations. If the user asks you to remember "
     "or forget something and no tool does it, say in their language that you cannot save it. Never say "
     "it was noted, saved, remembered or removed, in any language.\n\n"
+)
+
+_CAMERA_VISION_RULE = (
+    "[CAMERA VISION]\n"
+    "- You can see through Home Assistant cameras by calling look_at_camera(camera?, question?).\n"
+    "- Whenever the user asks you to look, check visually, see what is in a room/kitchen/door, "
+    "or inspect something on a camera, CALL look_at_camera first and answer directly from the snapshot."
 )
 
 _TIMER_RULES_RE = re.compile(r"(?:\[TIMERS\]|Timers:)\n.*?\n\n", re.S)
@@ -72,17 +83,51 @@ class PromptBlocksMixin:
     """System prompt assembly. Mixed into Orchestrator."""
 
     def _memory_enabled(self) -> bool:
-        return self._entry.options.get(CONF_MEMORY_ENABLED, DEFAULT_MEMORY_ENABLED)
+        entry = getattr(self, "_entry", None)
+        if entry is None:
+            return DEFAULT_MEMORY_ENABLED
+        return bool(entry.options.get(CONF_MEMORY_ENABLED, DEFAULT_MEMORY_ENABLED))
+
+    def _ai_core_enabled(self) -> bool:
+        entry = getattr(self, "_entry", None)
+        if entry is None:
+            return DEFAULT_AI_CORE_ENABLED
+        return bool(entry.options.get(CONF_AI_CORE_ENABLED, DEFAULT_AI_CORE_ENABLED))
+
+    def _camera_vision_on(self) -> bool:
+        entry = getattr(self, "_entry", None)
+        if entry is None:
+            return DEFAULT_CAMERA_VISION_ENABLED
+        return bool(
+            entry.options.get(
+                CONF_CAMERA_VISION_ENABLED, DEFAULT_CAMERA_VISION_ENABLED
+            )
+        )
 
     async def _build_system_prompt(self, voice_mode: bool) -> str:
         """Return the STATIC system prompt for this request."""
         base = SYSTEM_PROMPT_VOICE if voice_mode else SYSTEM_PROMPT_DEFAULT
-        if not self._memory_enabled():
-            base = _MEMORY_RULES_RE.sub(lambda _: MEMORY_OFF_RULE, base)
+        memory_on = self._memory_enabled()
+        ai_core = self._ai_core_enabled()
+        if not memory_on:
+            if ai_core:
+                # External memory (AI Core) handles persistence: remove plugin
+                # memory tool rules cleanly instead of injecting MEMORY_OFF_RULE.
+                base = _MEMORY_RULES_RE.sub("", base)
+                base = base.replace(
+                    "[USER FACTS]",
+                    "the memory context below (e.g. [Harte Fakten (Graph-Datenbank)])",
+                )
+            else:
+                base = _MEMORY_RULES_RE.sub(lambda _: MEMORY_OFF_RULE, base)
         base = prune_feature_rules(base, features_off(self._entry.options))
+        parts = [base]
+        if self._camera_vision_on():
+            parts.append(_CAMERA_VISION_RULE)
         location_block = await self._build_location_block()
+        if location_block:
+            parts.append(location_block)
         custom = self._entry.options.get(CONF_SYSTEM_PROMPT, "").strip()
-        parts = [base, location_block]
         if custom:
             parts.append(custom)
         return "\n\n".join(p for p in parts if p)
@@ -99,8 +144,14 @@ class PromptBlocksMixin:
         room: str | None = None,
         restricted_to_admin: str | None = None,
     ) -> str:
-        """Per-turn context ([CURRENT TIME], [SPEAKER], [ACCESS CONTROL], [USER FACTS], [MANDATORY RULES], [LAST ACTION])."""
-        facts = await self._build_user_facts_block(user_id)
+        """Per-turn context ordered from most stable to most volatile for KV-cache reuse:
+        [MANDATORY RULES], [ACCESS CONTROL], [SPEAKER], [USER FACTS], [LAST ACTION], [CURRENT TIME].
+        """
+        memory_on = self._memory_enabled()
+        ai_core = self._ai_core_enabled()
+        facts = (
+            await self._build_user_facts_block(user_id) if memory_on else ""
+        )
         if (
             facts
             and system_prompt is not None
@@ -110,22 +161,25 @@ class PromptBlocksMixin:
         ):
             facts = ""
         injector = await self._build_injector_block()
-        parts = [
-            self._build_time_block(),
-            _speaker_block(
-                speaker,
-                speaker_checked,
-                self._memory_enabled(),
-                signed_in=signed_in,
-                room=room,
-            ),
-            _access_control_block(restricted_to_admin),
-            facts,
-            injector,
-        ]
+        speaker_block = _speaker_block(
+            speaker,
+            speaker_checked,
+            memory_on,
+            signed_in=signed_in,
+            room=room,
+            ai_core=ai_core,
+        )
+        access_block = _access_control_block(restricted_to_admin)
         last = self._last_entities.get(conversation_id)
-        if last:
-            parts.append(f"[LAST ACTION]\n{last}")
+        last_block = f"[LAST ACTION]\n{last}" if last else ""
+        parts = [
+            injector,
+            access_block,
+            speaker_block,
+            facts,
+            last_block,
+            self._build_time_block(),
+        ]
         return "\n\n".join(p for p in parts if p)
 
     def _render_injector_text(self, text: str) -> str:
@@ -208,7 +262,7 @@ class PromptBlocksMixin:
 
     async def _build_user_facts_block(self, user_id: str | None) -> str:
         """Render stored user facts as a numbered prompt block."""
-        if self._memory is None:
+        if not self._memory_enabled() or self._memory is None:
             return ""
         try:
             from ..tools.memory import _memory_path  # noqa: PLC0415
@@ -301,6 +355,7 @@ def _speaker_block(
     memory: bool = True,
     signed_in: str | None = None,
     room: str | None = None,
+    ai_core: bool = False,
 ) -> str:
     """[SPEAKER] block for this turn."""
     room_note = (
@@ -309,12 +364,16 @@ def _speaker_block(
         else ""
     )
     if signed_in and not speaker and not checked:
+        if ai_core and not memory:
+            return f"[SPEAKER]\n{room_note.strip()}" if room_note else ""
         return (
             "[SPEAKER]\n"
             f"The person speaking now is signed in on this device as {signed_in}. "
-            f"Treat them as {signed_in} unless they say they are someone else.{room_note}"
+            f"Treat them as {signed_in}.{room_note}"
         )
     if speaker:
+        if ai_core and not memory:
+            return f"[SPEAKER]\n{room_note.strip()}" if room_note else ""
         return (
             "[SPEAKER]\n"
             f"The person speaking now was recognised by voice as {speaker}. "

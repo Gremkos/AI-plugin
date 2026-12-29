@@ -193,13 +193,6 @@ REPEATED_LOOKUP_RESULT = (
     "user now with what you found, and say plainly what you could not find."
 )
 
-_CAMERA_VISION_RULE = (
-    "\n\n[CAMERA VISION]\n"
-    "- You can see through Home Assistant cameras by calling look_at_camera(camera?, question?).\n"
-    "- Whenever the user asks you to look, check visually, see what is in a room/kitchen/door, "
-    "or inspect something on a camera, CALL look_at_camera first and answer directly from the snapshot."
-)
-
 
 class _WaitLine:
     """Per-tool-loop state of the wait line: pending timer, speaking task."""
@@ -705,8 +698,6 @@ class Orchestrator(
             voice_mode=voice_mode,
         )
         system_prompt = await self._build_system_prompt(voice_mode)
-        if self._camera_vision_enabled():
-            system_prompt += _CAMERA_VISION_RULE
 
         for stale_id in self._context_mgr.evict_idle():
             self._conv_locks.pop(stale_id, None)
@@ -966,7 +957,15 @@ class Orchestrator(
                 notes, _diary_texts = await self._diary_recall_block(
                     message, conversation_id, diary_owner, system_prompt, schema_tokens
                 )
-            volatile = "\n\n".join(p for p in (volatile, notes) if p)
+            if notes:
+                time_marker = "\n\n[CURRENT TIME]\n"
+                if time_marker in volatile:
+                    head, tail = volatile.rsplit(time_marker, 1)
+                    volatile = f"{head}\n\n{notes}{time_marker}{tail}"
+                elif volatile.startswith("[CURRENT TIME]\n"):
+                    volatile = f"{notes}\n\n{volatile}"
+                else:
+                    volatile = "\n\n".join(p for p in (volatile, notes) if p)
             if not ephemeral_input:
                 self._diary_note(conversation_id, "user", message, diary_owner, lang)
             reserved_tokens = schema_tokens + self._context_mgr.estimate_tokens(volatile)
