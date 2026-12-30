@@ -132,6 +132,31 @@ class PromptBlocksMixin:
             parts.append(custom)
         return "\n\n".join(p for p in parts if p)
 
+    async def _dedup_block(
+        self,
+        conversation_id: str,
+        marker: str,
+        block: str,
+        system_prompt: str | None,
+        tool_tokens: int | None,
+    ) -> str:
+        """Omit a block when its newest copy in the active context window is identical."""
+        if not block or system_prompt is None:
+            return block
+        context_mgr = getattr(self, "_context_mgr", None)
+        if context_mgr is None:
+            return block
+        try:
+            if await context_mgr.newest_block_is(
+                conversation_id, marker, block, system_prompt, tool_tokens
+            ):
+                return ""
+        except Exception:  # noqa: BLE001
+            _LOGGER.debug(
+                "AI Plugin: dedup check failed for %r", marker.strip(), exc_info=True
+            )
+        return block
+
     async def _build_volatile_block(
         self,
         user_id: str | None,
@@ -146,21 +171,20 @@ class PromptBlocksMixin:
     ) -> str:
         """Per-turn context ordered from most stable to most volatile for KV-cache reuse:
         [MANDATORY RULES], [ACCESS CONTROL], [SPEAKER], [USER FACTS], [LAST ACTION], [CURRENT TIME].
+        Unchanged blocks are omitted via newest_block_is so they are not repeated on
+        every turn; [ACCESS CONTROL] remains emitted while restricted and [CURRENT TIME]
+        is always emitted to anchor per-turn append behavior.
         """
         memory_on = self._memory_enabled()
         ai_core = self._ai_core_enabled()
-        facts = (
-            await self._build_user_facts_block(user_id) if memory_on else ""
+        facts = await self._build_user_facts_block(user_id) if memory_on else ""
+        facts = await self._dedup_block(
+            conversation_id, _FACTS_MARKER, facts, system_prompt, tool_tokens
         )
-        if (
-            facts
-            and system_prompt is not None
-            and await self._context_mgr.newest_block_is(
-                conversation_id, _FACTS_MARKER, facts, system_prompt, tool_tokens
-            )
-        ):
-            facts = ""
         injector = await self._build_injector_block()
+        injector = await self._dedup_block(
+            conversation_id, _MANDATORY_MARKER, injector, system_prompt, tool_tokens
+        )
         speaker_block = _speaker_block(
             speaker,
             speaker_checked,
@@ -169,9 +193,18 @@ class PromptBlocksMixin:
             room=room,
             ai_core=ai_core,
         )
+        speaker_block = await self._dedup_block(
+            conversation_id, _SPEAKER_MARKER, speaker_block, system_prompt, tool_tokens
+        )
+        # Keep [ACCESS CONTROL] on every restricted turn so switching back from
+        # an admin turn to a guest turn never drops the restriction.
         access_block = _access_control_block(restricted_to_admin)
         last = self._last_entities.get(conversation_id)
-        last_block = f"[LAST ACTION]\n{last}" if last else ""
+        last_str = str(last).strip() if last else ""
+        last_block = f"{_LAST_ACTION_MARKER}{last_str}" if last_str else ""
+        last_block = await self._dedup_block(
+            conversation_id, _LAST_ACTION_MARKER, last_block, system_prompt, tool_tokens
+        )
         parts = [
             injector,
             access_block,
@@ -233,7 +266,7 @@ class PromptBlocksMixin:
                 return ""
             numbered = "\n".join(f"{i}. {rule}" for i, rule in enumerate(rules, 1))
             return (
-                "[MANDATORY RULES]\n"
+                f"{_MANDATORY_MARKER}"
                 "Follow these active rules strictly on every turn:\n"
                 f"{numbered}"
             )
@@ -328,7 +361,10 @@ class PromptBlocksMixin:
         )
 
 
+_MANDATORY_MARKER = "[MANDATORY RULES]\n"
+_SPEAKER_MARKER = "[SPEAKER]\n"
 _FACTS_MARKER = "[USER FACTS]\n"
+_LAST_ACTION_MARKER = "[LAST ACTION]\n"
 
 
 def _access_control_block(admin_name: str | None) -> str:
@@ -365,13 +401,13 @@ def _speaker_block(
     )
     if signed_in and not speaker and not checked:
         return (
-            "[SPEAKER]\n"
+            f"{_SPEAKER_MARKER}"
             f"The person speaking now is signed in on this device as {signed_in}. "
             f"Treat them as {signed_in}.{room_note}"
         )
     if speaker:
         return (
-            "[SPEAKER]\n"
+            f"{_SPEAKER_MARKER}"
             f"The person speaking now was recognised by voice as {speaker}. "
             f"Treat them as {speaker}, even if earlier turns of this conversation "
             f"were someone else."
@@ -380,7 +416,7 @@ def _speaker_block(
         )
     if checked:
         return (
-            "[SPEAKER]\n"
+            f"{_SPEAKER_MARKER}"
             "Voice recognition is on, but it could not tell who is speaking this "
             "time: the voice did not match a known voice closely enough. Never "
             "say their voice is unknown, not registered or not set up. "
@@ -390,5 +426,5 @@ def _speaker_block(
             + room_note
         )
     if room_note:
-        return f"[SPEAKER]\n{room_note.strip()}"
+        return f"{_SPEAKER_MARKER}{room_note.strip()}"
     return ""
