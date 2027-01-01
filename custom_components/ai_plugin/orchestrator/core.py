@@ -767,7 +767,10 @@ class Orchestrator(
                     self._turn_speakers.pop(device_id, None)
 
             admin_person, admin_name = self._admin_restriction_target()
-            if admin_person is not None:
+            if ephemeral_input:
+                # Eingetragene Ephemeral-Präfixe (z. B. [Durchsage], [System]) laufen als Admin
+                is_admin = True
+            elif admin_person is not None:
                 if speaker_task is not None:
                     speaking_pid = speaker.person_id if speaker is not None else None
                 else:
